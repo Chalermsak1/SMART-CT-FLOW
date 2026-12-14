@@ -1,0 +1,265 @@
+// Server-mode browser checks: sign-in, live data, emergency propose → approve across roles, rollback, downtime,
+// clinical priority, transfer workflow, notifications, Shadow Mode, twin/predictor server panels, reconnection,
+// offline-demo fallback.
+//
+// Needs the UI (vite dev/preview or nginx) proxying to a running backend with the synthetic demo users.
+// Env: E2E_BASE, DEMO_PW (default SmartCT-demo-2026), optional E2E_STOP_CMD / E2E_START_CMD to exercise a server
+// restart (e.g. "docker stop smart-ct-flow-backend-1" / "docker start smart-ct-flow-backend-1").
+import { execSync } from 'node:child_process';
+import { BASE, OUT, finish, info, ok, section, startBrowser, step, text } from './lib.mjs';
+
+const PW = process.env.DEMO_PW ?? 'SmartCT-demo-2026';
+const { browser, page, errors } = await startBrowser();
+const live = page.locator('#panel-live');
+
+async function apiLogin(user) {
+  const r = await fetch(new URL('api/v1/auth/login', BASE), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: user, password: PW }) });
+  if (!r.ok) throw new Error(`API login failed for ${user}: ${r.status}`);
+  return (await r.json()).access_token;
+}
+async function apiCall(token, method, path, body) {
+  const r = await fetch(new URL(`api/v1/${path}`, BASE), { method, headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: body ? JSON.stringify(body) : undefined });
+  return { status: r.status, body: await r.json().catch(() => null) };
+}
+
+async function login(user) {
+  // recover from a step that failed before signing out
+  if (await page.getByRole('button', { name: 'Sign out' }).isVisible().catch(() => false)) await logout();
+  const dlg = page.getByRole('dialog', { name: /Sign in to Smart CT Flow/ });
+  await dlg.waitFor({ timeout: 10000 });
+  await dlg.getByLabel('Username').fill(user);
+  await dlg.getByLabel('Password').fill(PW);
+  await dlg.getByRole('button', { name: 'Sign in' }).click();
+  await live.getByText('Queue · approved schedule').first().waitFor({ timeout: 20000 });
+}
+async function logout() {
+  await page.getByRole('button', { name: 'Sign out' }).click();
+}
+const approvals = () => section(page, live, 'Schedule Approvals');
+const activeVersion = async () => Number((await text(approvals())).match(/Active schedule v(\d+)/)[1]);
+const toast = (re) => page.getByRole('region', { name: 'Notifications' }).getByText(re).first();
+
+// 0. deterministic start: a fresh synthetic day, running
+const admin = await apiLogin('radtech');
+const reset = await apiCall(admin, 'POST', 'simulation/reset', { scenario: 'normal', running: true });
+ok(reset.status === 200, `server reset to the "normal" scenario (${reset.status})`);
+
+await page.goto(BASE, { waitUntil: 'domcontentloaded' });
+
+await step(page, 'sign-in', async () => {
+  const dlg = page.getByRole('dialog', { name: /Sign in to Smart CT Flow/ });
+  await dlg.waitFor({ timeout: 10000 });
+  ok(true, 'sign-in dialog shown (server reachable)');
+  await dlg.getByLabel('Username').fill('radtech');
+  await dlg.getByLabel('Password').fill('wrong-password');
+  await dlg.getByRole('button', { name: 'Sign in' }).click();
+  await dlg.getByRole('alert').waitFor({ timeout: 5000 });
+  ok(/Invalid username or password/.test(await text(dlg.getByRole('alert'))), 'wrong password shows an error');
+});
+
+let proposal = null;
+await step(page, 'er-staff-proposes', async () => {
+  await login('er.staff');
+  await page.getByText('Live', { exact: true }).waitFor({ timeout: 10000 });
+  ok(true, 'WebSocket authenticated → Live indicator');
+  ok(/approved schedule v\d+/.test(await text(live)), 'live view shows the server schedule version');
+  await live.getByRole('button', { name: 'Inject Emergency' }).click();
+  const em = page.getByRole('dialog').filter({ hasText: 'Register Emergency' });
+  await em.getByText('AI recommended').waitFor({ timeout: 30000 });
+  const emt = await text(em);
+  ok(/Door-to-CT estimate/.test(emt) && /Affected queued patients/.test(emt) && /Why CT-\d\?/.test(emt), 'what-if shows door-to-CT, affected patients and rationale');
+  await em.getByRole('button', { name: 'Propose Re-Route' }).click();
+  const prop = page.getByRole('dialog').filter({ hasText: 'authorize routing' });
+  await prop.waitFor({ timeout: 30000 });
+  const pt = await text(prop);
+  ok(/awaiting authorization/.test(pt) && (await prop.getByRole('button', { name: 'Approve & Commit' }).isDisabled()), 'ER staff can propose but not approve');
+  proposal = { code: pt.match(/(ER-\d+) — authorize/)[1], v: pt.match(/proposal v(\d+)/)[1] };
+  await prop.getByRole('button', { name: 'Close', exact: true }).click();
+  await logout();
+});
+
+await step(page, 'radiologist-approves-and-sets-priority', async () => {
+  await login('radiologist');
+  const v0 = await activeVersion();
+  const row = approvals().locator('li').filter({ hasText: new RegExp(`v${proposal.v}\\s*${proposal.code}`) }).first();
+  await row.getByRole('button', { name: 'Review' }).click();
+  await row.getByText(/later \(avg/).waitFor({ timeout: 8000 });
+  await row.getByRole('button', { name: 'Approve' }).click();
+  await toast(/Schedule v\d+ approved/).waitFor({ timeout: 15000 });
+  await page.waitForTimeout(1500);
+  ok((await activeVersion()) > v0, `radiologist approval committed a new version (v${v0} → v${await activeVersion()})`);
+  // clinical priority on the first routine patient waiting for CT-1
+  const btn = live.getByRole('button', { name: /Set priority for .* \(now P[23]/ }).first();
+  const label = await btn.getAttribute('aria-label');
+  const was = Number(label.match(/now P(\d)/)[1]);
+  await btn.click();
+  const form = btn.locator('xpath=following-sibling::form[1]');
+  await form.getByLabel('Priority').selectOption(String(was === 3 ? 2 : 3));
+  await form.getByLabel(/Reason/).fill('E2E: synthetic clinical re-triage');
+  await form.getByRole('button', { name: 'Save priority' }).click();
+  await toast(/priority P\d → P\d/).waitFor({ timeout: 10000 });
+  ok(true, `radiologist changed clinical priority (${label.match(/for (\S+)/)[1]} P${was} → P${was === 3 ? 2 : 3})`);
+  await logout();
+});
+
+await step(page, 'radtech-emergency-commit', async () => {
+  await login('radtech');
+  const clk0 = await text(page.locator('header span.num').first());
+  await page.waitForTimeout(2500);
+  ok(clk0 !== (await text(page.locator('header span.num').first())), 'server clock advancing in the header');
+  await live.getByRole('button', { name: 'Inject Emergency' }).click();
+  const em = page.getByRole('dialog').filter({ hasText: 'Register Emergency' });
+  await em.getByRole('radio', { name: /Trauma/ }).click();
+  await em.getByText('AI recommended').waitFor({ timeout: 30000 });
+  await em.getByRole('button', { name: 'Propose Re-Route' }).click();
+  const prop = page.getByRole('dialog').filter({ hasText: 'authorize routing' });
+  await prop.waitFor({ timeout: 30000 });
+  await prop.getByRole('button', { name: 'Approve & Commit' }).click();
+  await toast(/Trauma routed to CT-\d/).waitFor({ timeout: 15000 });
+  ok((await page.getByRole('dialog').filter({ hasText: 'authorize routing' }).count()) === 0, 'radtech approve & commit → routed, modal closed');
+});
+
+await step(page, 'machine-downtime', async () => {
+  const card = live.getByRole('region', { name: 'CT-1 status' });
+  await card.getByRole('button', { name: 'Report downtime for CT-1' }).click();
+  await card.getByLabel('Reason').fill('E2E: injector fault (synthetic)');
+  await card.getByLabel('Expected duration').selectOption('30');
+  await card.getByRole('button', { name: 'Mark CT-1 down' }).click();
+  await toast(/CT-1 marked down/).waitFor({ timeout: 30000 });
+  await card.getByText(/Out of service/).waitFor({ timeout: 10000 });
+  ok(true, 'CT-1 reported down → card shows Out of service');
+  const row = approvals().locator('li').filter({ hasText: 'downtime' }).first();
+  await row.waitFor({ timeout: 15000 });
+  const v0 = await activeVersion();
+  await row.getByRole('button', { name: 'Approve' }).click();
+  await toast(/Schedule v\d+ approved/).waitFor({ timeout: 15000 });
+  await page.waitForTimeout(1500);
+  ok((await activeVersion()) > v0, 'downtime re-plan approved as a new version');
+  await card.getByRole('button', { name: 'Mark CT-1 available' }).click();
+  await toast(/CT-1 back in service/).waitFor({ timeout: 30000 });
+  ok(true, 'CT-1 brought back into service');
+});
+
+await step(page, 'version-history-rollback', async () => {
+  const panel = approvals();
+  await panel.getByRole('button', { name: /Version history/ }).click();
+  const list = panel.getByRole('list', { name: 'Schedule version history' });
+  await list.getByText('active', { exact: true }).waitFor({ timeout: 10000 });
+  const restore = list.getByRole('button', { name: /Restore v\d+/ }).first();
+  const target = (await restore.getAttribute('aria-label')).match(/v(\d+)/)[1];
+  const v0 = await activeVersion();
+  await restore.click();
+  await list.getByLabel(/Reason/).fill('E2E: restore the pre-downtime sequence');
+  await list.getByRole('button', { name: 'Confirm restore' }).click();
+  const outcome = await Promise.race([
+    toast(new RegExp(`v${target} restored as v\\d+`)).waitFor({ timeout: 30000 }).then(() => 'restored'),
+    list.getByText(/rollback would|no longer valid|only previously active/).waitFor({ timeout: 30000 }).then(() => 'refused'),
+  ]);
+  if (outcome === 'restored') {
+    await page.waitForTimeout(1500);
+    ok((await activeVersion()) > v0, `rollback restored v${target} as a new active version`);
+  } else {
+    ok(true, `rollback of v${target} refused by the server with an explanation (safety rule)`);
+    info(await text(list.getByText(/rollback would|no longer valid|only previously active/)));
+  }
+  await panel.getByRole('button', { name: /Version history/ }).click();
+});
+
+await step(page, 'notifications', async () => {
+  await page.getByRole('button', { name: /Notifications, \d+ unread/ }).click();
+  const nd = page.getByRole('dialog', { name: 'Notifications' });
+  await nd.waitFor();
+  await page.waitForTimeout(800);
+  ok((await nd.locator('li').count()) > 0, 'notification list populated');
+  await nd.getByRole('button', { name: 'Mark all read' }).click().catch(() => {});
+  await page.waitForTimeout(800);
+  ok(/Notifications, 0 unread/.test(await page.getByRole('button', { name: /Notifications, \d+ unread/ }).getAttribute('aria-label')), 'mark all read → 0 unread');
+  await page.keyboard.press('Escape');
+  await page.screenshot({ path: `${OUT}/backend-live.png`, fullPage: true });
+});
+
+await step(page, 'shadow-mode', async () => {
+  await page.getByRole('tab', { name: /Digital Twin/ }).click();
+  const tw = page.locator('#panel-twin');
+  await tw.getByText(/cohort fingerprint/).waitFor({ timeout: 20000 });
+  ok(/Traditional/.test(await text(section(page, tw, 'Server validation'))), 'twin shows the server DES traditional vs smart');
+  const card = section(page, tw, 'Shadow Mode');
+  const before = (await apiCall(admin, 'GET', 'scheduler/plans/active')).body.version;
+  await card.getByRole('radio', { name: 'Patient-first' }).click();
+  await card.getByRole('button', { name: /Run shadow/ }).click();
+  await card.getByRole('table').getByText('Current schedule').waitFor({ timeout: 60000 });
+  const after = (await apiCall(admin, 'GET', 'scheduler/plans/active')).body.version;
+  ok(/Not committed/.test(await text(card)) && before === after, `live shadow plan compared; active schedule unchanged (v${before} → v${after})`);
+  await card.getByRole('radio', { name: 'Full-day replay' }).click();
+  await card.getByRole('button', { name: /Run shadow/ }).click();
+  await card.getByRole('table').getByText('Traditional').waitFor({ timeout: 60000 });
+  ok(/fingerprint [0-9A-F]+/.test(await text(card)), 'full-day replay compares traditional vs smart on the same cohort');
+  await page.screenshot({ path: `${OUT}/backend-twin-shadow.png`, fullPage: true });
+});
+
+await step(page, 'predictor', async () => {
+  await page.getByRole('tab', { name: /AI Predictor/ }).click();
+  const pr = page.locator('#panel-predictor');
+  const card = pr.getByText('Room-time prediction (server)').locator('xpath=ancestor::section[1]');
+  await card.getByText('p90', { exact: true }).waitFor({ timeout: 10000 });
+  const p0 = await text(card);
+  await card.getByRole('radio', { name: 'CTA' }).click();
+  await card.getByRole('radio', { name: 'ICU bed' }).click();
+  await page.waitForTimeout(1200);
+  const p1 = await text(card);
+  ok(p0 !== p1 && /scan \(cta/.test(p1), 'server duration prediction responds to inputs');
+  await pr.getByText(/expected in the next 12 h/).waitFor({ timeout: 10000 });
+  await pr.getByText('P90 coverage').waitFor({ timeout: 10000 });
+  ok(true, 'process mining, emergency forecast and accuracy panels loaded');
+  await page.getByRole('tab', { name: /Live Orchestrator/ }).click();
+  await logout();
+});
+
+await step(page, 'transfer-workflow', async () => {
+  await login('coordinator.a');
+  const panel = section(page, live, 'Inter-Hospital Transfers');
+  await panel.getByRole('button', { name: 'New referral' }).click();
+  const dlg = page.getByRole('dialog').filter({ hasText: 'New inter-hospital referral' });
+  await dlg.getByRole('option', { name: /Hospital A/ }).waitFor({ state: 'attached', timeout: 10000 });
+  await dlg.getByLabel('Protocol').selectOption('cta');
+  await dlg.getByLabel(/Clinical summary/).fill('E2E synthetic referral');
+  await dlg.getByRole('button', { name: 'Send referral' }).click();
+  const sent = toast(/TR-\d+ referral sent/);
+  await sent.waitFor({ timeout: 30000 });
+  const code = (await sent.innerText()).match(/TR-\d+/)[0];
+  ok(true, `coordinator A sent referral ${code}`);
+  await logout();
+  await login('coordinator.b');
+  const chip = section(page, live, 'Inter-Hospital Transfers').getByRole('tab', { name: new RegExp(code) });
+  await chip.click();
+  const p = section(page, live, 'Inter-Hospital Transfers');
+  await p.getByRole('button', { name: 'Accept transfer' }).click();
+  await toast(new RegExp(`${code} accepted`)).waitFor({ timeout: 30000 });
+  await p.getByRole('button', { name: 'Patient ready' }).click();
+  await toast(new RegExp(`${code}: patient ready`)).waitFor({ timeout: 15000 });
+  await p.getByRole('button', { name: 'Ambulance departed' }).click();
+  await toast(new RegExp(`${code}: ambulance departed`)).waitFor({ timeout: 15000 });
+  ok(true, `coordinator B accepted ${code}, marked patient ready and departed`);
+});
+
+if (process.env.E2E_STOP_CMD && process.env.E2E_START_CMD) {
+  await step(page, 'reconnect', async () => {
+    execSync(process.env.E2E_STOP_CMD, { stdio: 'ignore' });
+    await page.getByText(/Reconnecting|Polling/).first().waitFor({ timeout: 20000 });
+    await page.getByText(/Server unreachable|Real-time channel/).first().waitFor({ timeout: 20000 });
+    ok(true, 'server stopped → Reconnecting and degraded banner with last-known data');
+    execSync(process.env.E2E_START_CMD, { stdio: 'ignore' });
+    const t0 = Date.now();
+    await page.getByText('Live', { exact: true }).waitFor({ timeout: 90000 });
+    ok(true, `server back → WebSocket Live again after ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+  });
+} else info('SKIP reconnect check (set E2E_STOP_CMD and E2E_START_CMD to run it)');
+
+await step(page, 'offline-demo-fallback', async () => {
+  await logout();
+  await page.getByRole('dialog', { name: /Sign in/ }).getByRole('button', { name: 'Continue with offline demo' }).click();
+  await live.getByText('Inter-Hospital Transfer ETA').waitFor({ timeout: 8000 });
+  ok((await page.getByText('Server available · connect').count()) === 1, 'offline demo renders and offers to reconnect');
+});
+
+await finish(browser, errors, [/status of 401/, /status of 409/, /status of 502/, /WebSocket connection to/, /ERR_CONNECTION_REFUSED/]);

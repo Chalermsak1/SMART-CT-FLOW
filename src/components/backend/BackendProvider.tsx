@@ -7,6 +7,7 @@ import type { AuthUser, NotificationItem, OpEvent, Snapshot, WsMessage } from '.
 import { BackendContext } from '../../hooks/useBackend';
 import type { BackendMode, BackendState } from '../../hooks/useBackend';
 import { useToast } from '../../hooks/useToast';
+import { shouldToast } from '../../lib/backendView';
 
 const POLL_MS = 5000;
 const PROBE_MS = 20000;
@@ -70,7 +71,7 @@ export function BackendProvider({ children }: { children: ReactNode }) {
         const n = (m as { data: NotificationItem }).data;
         setNotifications((xs) => [n, ...xs.filter((x) => x.id !== n.id)].slice(0, 60));
         setUnread((u) => u + 1);
-        if (n.severity !== 'info') toastRef.current.push({ tone: n.severity === 'critical' ? 'critical' : 'warning', title: n.title, message: n.body });
+        if (shouldToast(n)) toastRef.current.push({ tone: n.severity === 'critical' ? 'critical' : 'warning', title: n.title, message: n.body });
       }
     },
     [acceptSnapshot],

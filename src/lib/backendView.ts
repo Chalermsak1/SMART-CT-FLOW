@@ -68,3 +68,9 @@ export function useSimMinute(snapshot: Snapshot | null, receivedAt: number): num
   const elapsed = Math.min(3, Math.max(0, (now - receivedAt) / 1000));
   return snapshot.clock.minute + (elapsed * snapshot.clock.speed) / 60;
 }
+
+const PATIENT_AUDIENCES = new Set(['opd', 'ipd']);
+
+/** Pop-up toasts are for staff action: staff-facing warnings and anything critical. Patient-facing messages
+ * (OPD/IPD appointment updates) stay in the notification list so they do not bury operational alerts. */
+export const shouldToast = (n: { severity: string; audience: string }) => n.severity === 'critical' || (n.severity === 'warning' && !PATIENT_AUDIENCES.has(n.audience));

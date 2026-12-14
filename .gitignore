@@ -33,3 +33,4 @@ backend/ml_models/*.joblib
 .env
 backend/.env
 backend/var/
+e2e/.out/
