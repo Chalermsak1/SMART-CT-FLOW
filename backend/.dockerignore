@@ -9,3 +9,4 @@ __pycache__
 ml_models/*.joblib
 .pytest_cache
 var
+.cache

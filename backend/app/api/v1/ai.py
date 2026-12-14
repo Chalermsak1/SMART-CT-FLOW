@@ -108,6 +108,7 @@ def forecast(hours: int = Query(12, ge=1, le=48), db: Session = Depends(get_db),
              _: User = Depends(require(Perm.READ_OPERATIONS))) -> dict:
     now = sim_now(db)
     hist = FC.synthetic_history()
+    _, _, shape = FC.history_shape()
     f = FC.SeasonalPoissonForecaster()
     f.fit(hist)
     start_idx = now.day.weekday() * 24 + int(now.minute // 60)  # hour-of-week (history starts Monday 00:00)
@@ -115,7 +116,7 @@ def forecast(hours: int = Query(12, ge=1, le=48), db: Session = Depends(get_db),
     recs = FC.recommend_buffers(lams, int(now.minute // 60))
     return {"model": f.name, "start_hour": int(now.minute // 60), "expected_total": round(float(lams.sum()), 2),
             "hours": [r.__dict__ for r in recs], "backtest": FC.backtest(hist),
-            "note": "Trained on synthetic hourly ED arrival history (8 weeks)."}
+            "note": f"Trained on 8 weeks of synthetic hourly emergency arrivals; {shape}. Volumes are synthetic."}
 
 
 @router.get("/models")

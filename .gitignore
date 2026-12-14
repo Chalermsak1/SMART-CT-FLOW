@@ -34,3 +34,6 @@ backend/ml_models/*.joblib
 backend/.env
 backend/var/
 e2e/.out/
+
+# downloaded public datasets (re-fetched by the derive/check scripts; never committed)
+backend/.cache/

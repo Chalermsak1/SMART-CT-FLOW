@@ -1,0 +1,2 @@
+# Offline tooling to derive profiles from public datasets (not needed at runtime)
+pandas>=2.2

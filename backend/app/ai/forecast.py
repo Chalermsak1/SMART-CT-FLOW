@@ -16,7 +16,7 @@ import numpy as np
 
 EMERGENCY_SLOT_MIN = 12.0
 
-# Synthetic hour-of-day intensity profile (relative), peaking late morning and early evening.
+# Built-in (assumed) hour-of-day intensity, used when SMARTCT_SYNTHETIC_PROFILE=builtin or no profile loads.
 HOURLY_PROFILE = np.array([
     0.35, 0.30, 0.25, 0.22, 0.22, 0.28, 0.45, 0.70, 0.95, 1.15, 1.30, 1.35,
     1.25, 1.15, 1.10, 1.15, 1.25, 1.40, 1.45, 1.30, 1.05, 0.85, 0.65, 0.45,
@@ -24,14 +24,29 @@ HOURLY_PROFILE = np.array([
 WEEKDAY_FACTOR = np.array([1.05, 1.0, 0.98, 1.0, 1.08, 1.12, 0.95])
 
 
-def synthetic_history(days: int = 56, daily_mean: float = 9.0, seed: int = 11) -> np.ndarray:
-    """Hourly emergency CT counts, shape (days*24,). Synthetic Poisson process."""
+_ACTIVE = object()
+
+
+def history_shape(profile: object = _ACTIVE) -> tuple[np.ndarray, np.ndarray, str]:
+    """(hour-of-day profile, Monday-first weekday factors, label) — empirical when a profile is active."""
+    from app.simulation.empirical import emergency_profile
+
+    prof = emergency_profile() if profile is _ACTIVE else profile
+    if prof is None:
+        return HOURLY_PROFILE, WEEKDAY_FACTOR, "built-in assumed shape"
+    return prof.hourly, prof.weekday, f"shape from {prof.title}"
+
+
+def synthetic_history(days: int = 56, daily_mean: float = 9.0, seed: int = 11, *, profile: object = _ACTIVE) -> np.ndarray:
+    """Hourly emergency CT counts, shape (days*24,), starting on a Monday. Synthetic Poisson process whose
+    hour-of-day and weekday shape come from the active empirical profile (or the built-in assumption)."""
+    hourly, weekday, _ = history_shape(profile)
     rng = np.random.default_rng(seed)
-    base = daily_mean / HOURLY_PROFILE.sum()
+    base = daily_mean / hourly.sum()
     out = []
     for d in range(days):
         trend = 1.0 + 0.002 * d
-        lam = base * HOURLY_PROFILE * WEEKDAY_FACTOR[d % 7] * trend
+        lam = base * hourly * weekday[d % 7] * trend
         out.append(rng.poisson(lam))
     return np.concatenate(out).astype(float)
 

@@ -5,6 +5,8 @@ Prefix: ``SMARTCT_`` (e.g. ``SMARTCT_DATABASE_URL``). See ``.env.example``.
 
 from __future__ import annotations
 
+from typing import Literal
+
 import os
 import secrets
 import warnings
@@ -78,6 +80,9 @@ class Settings(BaseSettings):
     # Unset = on in the test environment (reproducible tests and scenario runs), off otherwise (wall-clock budget).
     optimizer_deterministic: bool | None = None
     planning_quantile: str = Field(default="p80", pattern="^(p50|p80|p90)$")
+    # Synthetic generator shape: "empirical" = aggregate public-data profiles (app/simulation/profile_data),
+    # "builtin" = the original hand-set assumptions.
+    synthetic_profile: Literal["empirical", "builtin"] = "empirical"
     model_dir: str = "ml_models"
 
     @model_validator(mode="after")

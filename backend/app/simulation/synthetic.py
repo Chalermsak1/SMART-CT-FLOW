@@ -222,22 +222,40 @@ def generate_cohort(n: int, seed: int, *, contrast_bias: float = 0.0, transfer_s
     return exams
 
 
+BUILTIN_EMERGENCY_MIX = {"stroke": 0.35, "trauma": 0.25, "pulmonary_embolism": 0.2, "acute_abdomen": 0.2}
+_ACTIVE = object()
+
+
 def generate_emergencies(k: int, seed: int, *, window: tuple[float, float] = (8 * 60 + 40, 19 * 60),
-                         used_ids: set[str] | None = None) -> list[SynthExam]:
+                         used_ids: set[str] | None = None, profile: object = _ACTIVE) -> list[SynthExam]:
+    """Emergency arrivals in ``window``. With an empirical profile (default, see app.simulation.empirical) the
+    arrival time of day, the type mix and the age bands follow public ED data; ``profile=None`` (or
+    SMARTCT_SYNTHETIC_PROFILE=builtin) keeps the original uniform arrivals and hand-set mix."""
+    from app.simulation.empirical import emergency_profile, sample_minutes
+
+    prof = emergency_profile() if profile is _ACTIVE else profile
     rng = np.random.default_rng(seed + 7_777)
     used = used_ids if used_ids is not None else set()
-    doors = np.sort(rng.uniform(window[0], window[1], size=k))
+    if prof is None:
+        doors = np.sort(rng.uniform(window[0], window[1], size=k))
+        mix = BUILTIN_EMERGENCY_MIX
+    else:
+        doors = np.sort(sample_minutes(rng, prof.hourly, window, k))
+        mix = prof.type_mix
     types = list(C.EMERGENCY_PROFILES)
+    weights = np.array([mix[t] for t in types], dtype=float)
     out = []
     for i, door in enumerate(doors):
-        et = str(rng.choice(types, p=[0.35, 0.25, 0.2, 0.2]))
-        prof = C.EMERGENCY_PROFILES[et]
-        p = _patient(rng, used, "ER", protocol=prof["protocol"], contrast=prof["contrast"])
+        et = str(rng.choice(types, p=weights / weights.sum()))
+        prof_et = C.EMERGENCY_PROFILES[et]
+        p = _patient(rng, used, "ER", protocol=prof_et["protocol"], contrast=prof_et["contrast"])
+        if prof is not None:
+            p.age_band = str(rng.choice(AGE_BANDS, p=[prof.age_bands[a] for a in AGE_BANDS]))
         p.iv_in_situ = True  # cannula placed in the ED
         p.egfr_recent = True  # eGFR waived / point-of-care for emergencies
-        truth = sample_truth(rng, protocol=prof["protocol"], contrast=prof["contrast"], mobility="stretcher",
+        truth = sample_truth(rng, protocol=prof_et["protocol"], contrast=prof_et["contrast"], mobility="stretcher",
                              category="ER", isolation=False, emergency_type=et)
-        out.append(SynthExam(10_000 + i, p, prof["protocol"], prof["contrast"], 1, truth, emergency_type=et,
+        out.append(SynthExam(10_000 + i, p, prof_et["protocol"], prof_et["contrast"], 1, truth, emergency_type=et,
                              door_at=float(door)))
     return out
 
