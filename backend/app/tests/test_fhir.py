@@ -55,3 +55,92 @@ def test_fhir_endpoints(day, client, api, db):
     assert api("analyst", "GET", f"/fhir/r4/{loc}").status_code == 403  # clinical resource
     r = api("coordinator.a", "POST", "/fhir/r4", json={"resourceType": "Bundle", "type": "transaction", "entry": [{}]})
     assert r.status_code == 422
+
+
+# --- Inbound interoperability: a HIS-style Patient (shaped like Synthea output) --------------------------------
+HIS_PATIENT = {
+    "resourceType": "Patient", "id": "4c0e3b1a-9f1d-4e0b-8d5e-2f4c1a7b9e01",
+    "meta": {"profile": ["http://hl7.org/fhir/us/core/StructureDefinition/us-core-patient"]},
+    "text": {"status": "generated", "div": "<div xmlns=\"http://www.w3.org/1999/xhtml\">Ada Testerberg</div>"},
+    "extension": [
+        {"url": "http://hl7.org/fhir/StructureDefinition/patient-mothersMaidenName", "valueString": "Maidenova"},
+        {"url": "http://hl7.org/fhir/us/core/StructureDefinition/us-core-birthsex", "valueCode": "F"}],
+    "identifier": [
+        {"system": "https://github.com/synthetichealth/synthea", "value": "4c0e3b1a-9f1d-4e0b-8d5e-2f4c1a7b9e01"},
+        {"type": {"coding": [{"system": "http://terminology.hl7.org/CodeSystem/v2-0203", "code": "MR"}]},
+         "system": "http://hospital.smarthealthit.org", "value": "MRN-77123"},
+        {"type": {"coding": [{"system": "http://terminology.hl7.org/CodeSystem/v2-0203", "code": "SS"}]},
+         "system": "http://hl7.org/fhir/sid/us-ssn", "value": "999-12-3456"}],
+    "name": [{"use": "official", "family": "Testerberg", "given": ["Ada"]}],
+    "telecom": [{"system": "phone", "value": "555-123-4567", "use": "home"}],
+    "gender": "female", "birthDate": "1948-03-02",
+    "address": [{"line": ["123 Synthetic Lane"], "city": "Springfield", "postalCode": "01104"}],
+}
+SECRETS = ("Testerberg", "Maidenova", "MRN-77123", "999-12-3456", "555-123-4567", "123 Synthetic Lane", "1948-03-02")
+
+
+def _his_referral(egfr_code: str = "98979-8", bundle_type: str = "transaction") -> dict:
+    pat_url = f"urn:uuid:{HIS_PATIENT['id']}"
+    obs = [{"resourceType": "Observation", "status": "final",
+            "code": {"coding": [{"system": "http://loinc.org", "code": code}]}, "subject": {"reference": pat_url},
+            "valueQuantity": {"value": value, "unit": unit}}
+           for code, value, unit in ((F.LOINC_WEIGHT, 61.4, "kg"), (egfr_code, 48.0, "mL/min/{1.73_m2}"))]
+    sr = {"resourceType": "ServiceRequest", "status": "active", "intent": "order", "priority": "urgent",
+          "code": {"coding": [{"system": F.PROTOCOL_SYSTEM, "code": "cta"}]}, "subject": {"reference": pat_url},
+          "requester": {"reference": "Organization/HOSP-A"}}
+    return {"resourceType": "Bundle", "type": bundle_type, "entry": [
+        {"fullUrl": pat_url, "resource": HIS_PATIENT, "request": {"method": "POST", "url": "Patient"}},
+        {"fullUrl": "urn:uuid:sr-1", "resource": sr, "request": {"method": "POST", "url": "ServiceRequest"}},
+        *({"fullUrl": f"urn:uuid:obs-{i}", "resource": o, "request": {"method": "POST", "url": "Observation"}}
+          for i, o in enumerate(obs))]}
+
+
+def test_eGFR_is_read_under_every_common_LOINC_code():
+    for code in ("98979-8", "62238-1", "33914-3", "48642-3", "48643-1"):
+        assert F.parse_referral_bundle(_his_referral(code))["egfr"] == 48.0, code
+    assert F.parse_referral_bundle(_his_referral("2160-0"))["egfr"] is None  # creatinine is not an eGFR
+
+
+def test_age_band_comes_from_birth_date_when_no_band_is_sent():
+    from datetime import date
+
+    assert F.parse_referral_bundle(_his_referral(), on=date(2026, 12, 14))["age_band"] == "70-79"  # 78
+    assert F.parse_referral_bundle(_his_referral(), on=date(2028, 3, 2))["age_band"] == "80+"  # 80th birthday
+
+
+def test_his_referral_creates_a_transfer_without_keeping_identifiers(day, api, db):
+    import json
+
+    from sqlalchemy import select
+
+    from app.models import IntegrationMessage, Patient, TransferCase
+
+    r = api("coordinator.a", "POST", "/fhir/r4", json=_his_referral())
+    assert r.status_code == 200, r.text
+    task_id = r.json()["entry"][0]["response"]["location"].split("/", 1)[1]
+    tr = db.scalars(select(TransferCase).where(TransferCase.fhir_task_id == task_id)).one()
+    out = api("radiologist", "GET", f"/api/v1/transfers/{tr.id}/fhir").json()
+    pat = next(x for x in out["resources"] if x["resourceType"] == "Patient")
+    assert {e["url"]: e.get("valueString") for e in pat["extension"]}[F.EXT_AGE_BAND] in ("70-79", "80+")
+    assert tr.patient.egfr == 48.0 and tr.patient.weight_kg == 61.4
+    stored = json.dumps([out, api("radiologist", "GET", f"/api/v1/transfers/{tr.id}").json(),
+                         [m.payload for m in db.scalars(select(IntegrationMessage)).all()],
+                         [p.clinical_note for p in db.scalars(select(Patient)).all()]])
+    assert not [s for s in SECRETS if s in stored]
+
+
+def test_rejected_referral_is_logged_without_direct_identifiers(day, api, db):
+    import json
+
+    from sqlalchemy import select
+
+    from app.models import IntegrationMessage
+
+    r = api("coordinator.a", "POST", "/fhir/r4", json=_his_referral(bundle_type="collection"))
+    assert r.status_code == 422
+    msg = db.scalars(select(IntegrationMessage).order_by(IntegrationMessage.id.desc())).first()
+    assert msg is not None and not msg.valid
+    dumped = json.dumps(msg.payload)
+    assert not [s for s in SECRETS if s in dumped]
+    pat = next(e["resource"] for e in msg.payload["entry"] if e["resource"]["resourceType"] == "Patient")
+    assert pat["gender"] == "female" and "text" not in pat  # structure kept for troubleshooting, identity removed

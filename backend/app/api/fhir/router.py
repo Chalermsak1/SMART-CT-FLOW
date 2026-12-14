@@ -59,12 +59,12 @@ def transaction(bundle: dict = Body(...), db: Session = Depends(get_db),
         issues.error("Bundle.type", "expected a transaction Bundle", "structure")
     if not issues.ok:
         db.add(IntegrationMessage(direction="inbound", resource_type=str(bundle.get("resourceType")),
-                                  logical_id=str(bundle.get("id")), payload=bundle, valid=False,
+                                  logical_id=str(bundle.get("id")), payload=F.redact_identifiers(bundle), valid=False,
                                   errors=[i["diagnostics"] for i in operation_outcome(issues)["issue"]]))
         db.commit()
         return _fhir(operation_outcome(issues), 422)
     try:
-        fields = F.parse_referral_bundle(bundle)
+        fields = F.parse_referral_bundle(bundle, on=sim_now(db).day)
     except ValueError as exc:
         return _fhir({"resourceType": "OperationOutcome", "issue": [
             {"severity": "error", "code": "business-rule", "diagnostics": str(exc)}]}, 422)

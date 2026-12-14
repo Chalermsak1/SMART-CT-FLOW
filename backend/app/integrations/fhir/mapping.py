@@ -6,7 +6,8 @@ against a real HIS / FHIR server. Codes under ``urn:smartct:*`` are local.
 
 from __future__ import annotations
 
-from datetime import datetime
+import copy
+from datetime import date, datetime
 
 from app.core import catalog as C
 from app.core.timeutil import to_local_iso, utcnow
@@ -20,6 +21,8 @@ EXT_AGE_BAND = "urn:smartct:age-band"
 EXT_ISOLATION = "urn:smartct:isolation"
 EXT_IV = "urn:smartct:iv-in-situ"
 LOINC_EGFR = "62238-1"
+# eGFR is reported under several LOINC terms (CKD-EPI 2021 / CKD-EPI / MDRD variants); all mean mL/min/1.73 m².
+EGFR_LOINC = frozenset({"98979-8", "62238-1", "33914-3", "48642-3", "48643-1"})
 LOINC_WEIGHT = "29463-7"
 SECURITY_PSEUDED = {"system": "http://terminology.hl7.org/CodeSystem/v3-ObservationValue", "code": "PSEUDED",
                     "display": "pseudonymized"}
@@ -166,8 +169,50 @@ def referral_bundle(*, patient: dict, service_request: dict, observations_: list
     }
 
 
-def parse_referral_bundle(bundle: dict) -> dict:
-    """Extract the fields needed to create a transfer from a referral transaction Bundle."""
+def age_band_from_birth_date(birth: str, on: date) -> str | None:
+    """Ten-year band (18-29 … 80+) on ``on``; the birth date itself is not kept (data minimisation)."""
+    try:
+        b = date.fromisoformat(birth[:10]) if len(birth) >= 10 else date(int(birth[:4]), 7, 1)
+    except ValueError:
+        return None
+    age = on.year - b.year - ((on.month, on.day) < (b.month, b.day))
+    for lo, band in ((80, "80+"), (70, "70-79"), (60, "60-69"), (50, "50-59"), (40, "40-49"), (30, "30-39")):
+        if age >= lo:
+            return band
+    return "18-29" if age >= 18 else None
+
+
+IDENTITY_KEYS = ("name", "telecom", "address", "photo", "contact", "birthDate", "deceasedDateTime",
+                 "maritalStatus", "communication", "link", "text")
+
+
+def redact_identifiers(payload: dict) -> dict:
+    """Copy of an inbound FHIR payload safe to log: Patient-like resources keep only gender, our pseudonym and
+    our own extensions; narratives are dropped everywhere. Structure stays for troubleshooting."""
+    def scrub(res: dict) -> dict:
+        res = {k: v for k, v in res.items() if k != "text"}
+        if res.get("resourceType") in ("Patient", "Person", "RelatedPerson", "Practitioner"):
+            res = {k: v for k, v in res.items() if k not in IDENTITY_KEYS}
+            res["identifier"] = [i for i in res.get("identifier", []) if i.get("system") == PSEUDO_SYSTEM]
+            res["extension"] = [e for e in res.get("extension", []) if str(e.get("url", "")).startswith("urn:smartct:")]
+            res.pop("id", None)
+            res.setdefault("meta", {})["security"] = [SECURITY_PSEUDED]
+        return res
+
+    out = copy.deepcopy(payload) if isinstance(payload, dict) else {}
+    if out.get("resourceType") == "Bundle":
+        out.pop("text", None)
+        out["entry"] = [{**e, "resource": scrub(e["resource"])} if isinstance(e, dict) and isinstance(e.get("resource"), dict)
+                        else e for e in out.get("entry", [])]
+        return out
+    return scrub(out)
+
+
+def parse_referral_bundle(bundle: dict, *, on: date | None = None) -> dict:
+    """Extract the fields needed to create a transfer from a referral transaction Bundle.
+
+    Direct identifiers (names, birth date, address, MRN/SSN…) are never read; an age band is derived from the
+    birth date (on ``on``, the service day) when the sender does not send one."""
     res = {e["resource"]["resourceType"]: e["resource"] for e in bundle.get("entry", []) if "resource" in e}
     obs = [e["resource"] for e in bundle.get("entry", []) if e.get("resource", {}).get("resourceType") == "Observation"]
     pat, sr, task = res.get("Patient"), res.get("ServiceRequest"), res.get("Task")
@@ -183,15 +228,18 @@ def parse_referral_bundle(bundle: dict) -> dict:
     for o in obs:
         code = next((c.get("code") for c in o.get("code", {}).get("coding", [])), None)
         val = o.get("valueQuantity", {}).get("value")
-        if code == LOINC_EGFR:
+        if code in EGFR_LOINC:
             egfr = val
         elif code == LOINC_WEIGHT:
             weight = val
     req = (task or sr).get("requester", {}).get("reference", "")
+    band = ext.get(EXT_AGE_BAND, {}).get("valueString")
+    if band is None and pat.get("birthDate"):
+        band = age_band_from_birth_date(str(pat["birthDate"]), on or date.today())
     return {
         "pseudo_id": ident,
         "sex": {"female": "F", "male": "M"}.get(pat.get("gender"), "F"),
-        "age_band": ext.get(EXT_AGE_BAND, {}).get("valueString", "50-59"),
+        "age_band": band or "50-59",
         "mobility": ext.get(EXT_MOBILITY, {}).get("valueCode", "stretcher"),
         "isolation": bool(ext.get(EXT_ISOLATION, {}).get("valueBoolean", False)),
         "iv_in_situ": bool(ext.get(EXT_IV, {}).get("valueBoolean", False)),
