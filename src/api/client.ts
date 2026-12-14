@@ -1,6 +1,7 @@
 // HTTP client for the Smart CT Flow backend. Uses relative URLs (Vite dev proxy / nginx in Docker);
 // override with VITE_API_BASE (e.g. http://localhost:8000) when serving the UI elsewhere.
 import type {
+  AccuracyReport,
   AuthUser,
   DurationPrediction,
   EmergencyCaseResponse,
@@ -155,15 +156,7 @@ export const api = {
   predictDuration: (body: Record<string, unknown>) => request<DurationPrediction>(v1('/ai/predict/duration'), { method: 'POST', body }),
   predictEta: (body: Record<string, unknown>) => request<EtaPrediction>(v1('/ai/predict/eta'), { method: 'POST', body }),
   forecast: (hours = 12) => request<ForecastResponse>(v1(`/ai/forecast/emergencies?hours=${hours}`)),
-  accuracy: () =>
-    request<{
-      n: number;
-      mae_p50_min?: number;
-      coverage_p80?: number;
-      coverage_p90?: number;
-      bias_min?: number;
-      synthetic_holdout?: { active_model: string; active: { mae_p50: number; coverage_p80: number; coverage_p90: number; n: number } };
-    }>(v1('/ai/accuracy')),
+  accuracy: () => request<AccuracyReport>(v1('/ai/accuracy')),
 
   simulate: (body: Record<string, unknown>) => request<SimulateResponse>(v1('/analytics/simulate'), { method: 'POST', body, timeoutMs: 60_000 }),
   processMining: (windowMin?: number) => request<ProcessMiningResponse>(v1(`/analytics/process-mining${windowMin ? `?window_min=${windowMin}` : ''}`)),

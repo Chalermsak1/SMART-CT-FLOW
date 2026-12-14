@@ -68,14 +68,16 @@ def close_actual(db: Session, exam_id: int, actual: float) -> None:
         row.abs_error = round(abs(actual - row.p50), 3)
 
 
-def recalibrate(db: Session, *, min_samples: int = 5, shrink: float = 10.0) -> dict[str, dict]:
-    """Per-protocol multiplicative calibration of the baseline from completed sessions (shrunk towards 1).
+def recalibrate(db: Session, *, min_samples: int = 5, shrink: float = 10.0, min_spread_samples: int = 30) -> dict[str, dict]:
+    """Per-protocol multiplicative calibration of the baseline from completed sessions (shrunk towards 1), then
+    conformal P80/P90 spread factors once at least `min_spread_samples` sessions have completed.
 
     Ratios are taken against the *uncalibrated* prior, so repeated calls on the same data are idempotent.
+    The report maps protocol → factor; the spread factors are under the "_spread" key.
     """
     from sqlalchemy.orm import selectinload
 
-    from app.ai.duration import BaselineDurationModel
+    from app.ai.duration import BaselineDurationModel, baseline_spread
 
     rows = db.execute(
         select(ScanSession, ExaminationOrder, Patient)
@@ -89,10 +91,13 @@ def recalibrate(db: Session, *, min_samples: int = 5, shrink: float = 10.0) -> d
                                   model_sigma=base.model_sigma)
     em = emergency_types(db)
     by_proto: dict[str, list[float]] = {}
+    history: list[tuple] = []
     for sess, ex, pat in rows:
-        raw = prior.predict(duration_input(ex, pat, sess.machine_id, em.get(ex.id))).p50
+        x = duration_input(ex, pat, sess.machine_id, em.get(ex.id))
+        raw = prior.predict(x).p50
         if raw > 0 and sess.total_room_min:
             by_proto.setdefault(ex.protocol_code, []).append(sess.total_room_min / raw)
+            history.append((x, sess.total_room_min))
     factors, report = {}, {}
     for proto, ratios in by_proto.items():
         n = len(ratios)
@@ -102,7 +107,13 @@ def recalibrate(db: Session, *, min_samples: int = 5, shrink: float = 10.0) -> d
         f = max(0.8, min(1.25, 1 + (med - 1) * n / (n + shrink)))
         factors[proto] = f
         report[proto] = {"n": n, "median_ratio": round(med, 3), "factor": round(f, 3)}
-    registry.set_calibration(factors)
+    spread: dict[float, float] = {}
+    if len(history) >= min_spread_samples:
+        calibrated = BaselineDurationModel(base.specs, calibration=factors, history_weight=base.history_weight,
+                                           model_sigma=base.model_sigma)
+        spread = baseline_spread(calibrated, [x for x, _ in history], [y for _, y in history])
+        report["_spread"] = {"n": len(history), "p80": round(spread[0.8], 4), "p90": round(spread[0.9], 4)}
+    registry.set_calibration(factors, spread)
     return report
 
 

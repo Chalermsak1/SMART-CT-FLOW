@@ -1,0 +1,4 @@
+# Optional gradient-boosting backends for POST /api/v1/ai/models/train (algorithm "lightgbm" / "catboost").
+# The default "sklearn_hgb" needs only requirements.txt. Their tests are skipped when these are not installed.
+lightgbm>=4.5
+catboost>=1.2

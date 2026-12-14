@@ -11,7 +11,8 @@ from sqlalchemy.orm import Session
 
 from app.ai import forecast as FC
 from app.ai.duration import (
-    BaselineDurationModel, DurationInput, evaluate, load_model, registry, save_model, train_duration_model,
+    BaselineDurationModel, DurationInput, QuantileGBMDurationModel, evaluate, load_model, registry, save_model,
+    train_duration_model,
 )
 from app.ai.eta import internal_prep, predict_eta
 from app.ai.training import operational_dataset, synthetic_dataset
@@ -60,6 +61,19 @@ def predict_duration(body: DurationRequest, db: Session = Depends(get_db), _: Us
         raise ValidationFailed(str(exc)) from None
     pred = registry.predict(x)
     return {**pred.as_dict(), "input": body.model_dump(exclude={"exam_id"}), "active_model": _active_label()}
+
+
+def _calibration_info() -> dict:
+    """How the active duration model's P50/P80/P90 are calibrated (shown beside the live coverage)."""
+    a = registry.active
+    if isinstance(a, QuantileGBMDurationModel):
+        return {"model": a.label, "method": "split-conformal on a held-out calibration set (at training)",
+                "factors": {f"p{int(q * 100)}": f for q, f in sorted(a.calibration.items())}}
+    b = registry.baseline
+    method = ("per-protocol median + conformal P80/P90 spread, refitted from completed scans" if b.spread
+              else "per-protocol median from completed scans; P80/P90 spread not yet fitted (needs 30 completed scans)")
+    return {"model": b.label, "method": method, "protocols_calibrated": len(b.calibration),
+            "factors": {f"p{int(q * 100)}": round(f, 4) for q, f in sorted(b.spread.items())}}
 
 
 def _active_label() -> str:
@@ -176,12 +190,15 @@ def recalibrate_ep(db: Session = Depends(get_db), user: User = Depends(require(P
         report = recalibrate(db)
         audit(db, user=user, action="model.recalibrate", entity_type="model", entity_id="baseline", detail=report)
         db.commit()
-        return {"calibration": registry.baseline.calibration, "report": report}
+        return {"calibration": registry.baseline.calibration, "report": report,
+                "spread": {f"p{int(q * 100)}": f for q, f in sorted(registry.baseline.spread.items())}}
 
 
 @router.get("/accuracy", summary="Live prediction accuracy (predicted vs actual room time)")
 def accuracy_ep(db: Session = Depends(get_db), _: User = Depends(require(Perm.READ_OPERATIONS))) -> dict:
     out = accuracy(db)
+    out["targets"] = {"p80": 0.8, "p90": 0.9}
+    out["calibration"] = _calibration_info()
     xs, ys = synthetic_dataset(600, seed=4242)
     out["synthetic_holdout"] = {"baseline": evaluate(BaselineDurationModel().predict, xs, ys),
                                 "active": evaluate(registry.predict, xs, ys), "active_model": _active_label()}

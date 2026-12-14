@@ -1,12 +1,12 @@
 import { Activity, BrainCircuit, Loader, Server, Siren } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { ApiError, api } from '../../api/client';
-import type { ApiCategory, ApiMachineId, ApiMobility, ApiProtocol, DurationPrediction, ForecastResponse, ProcessMiningResponse } from '../../api/types';
+import type { AccuracyReport, ApiCategory, ApiMachineId, ApiMobility, ApiProtocol, DurationPrediction, ForecastResponse, ProcessMiningResponse } from '../../api/types';
 import { useBackend } from '../../hooks/useBackend';
-import { cn, fixed, pct } from '../../lib/format';
+import { cn, fixed } from '../../lib/format';
 import { Badge, Card, CardHeader, Segmented, Toggle } from '../layout/primitives';
+import { AccuracyCard } from './AccuracyCard';
 
-type Accuracy = Awaited<ReturnType<typeof api.accuracy>>;
 
 const PHASE_TONE: Record<string, string> = { pre_scan: 'bg-teal', scan: 'bg-primary', turnover: 'bg-slate-400' };
 
@@ -90,7 +90,7 @@ export function ServerPredictions() {
   const enabled = be.mode === 'backend';
   const [forecast, setForecast] = useState<ForecastResponse | null>(null);
   const [mining, setMining] = useState<ProcessMiningResponse | null>(null);
-  const [acc, setAcc] = useState<Accuracy | null>(null);
+  const [acc, setAcc] = useState<AccuracyReport | null>(null);
   const minute = Math.floor((be.snapshot?.clock.minute ?? 0) / 15);
   useEffect(() => {
     if (!enabled) return;
@@ -160,29 +160,7 @@ export function ServerPredictions() {
                 </>
               )}
             </Card>
-            <Card className="p-5">
-              <CardHeader icon={BrainCircuit} tone="neutral" title="Prediction accuracy" subtitle="Predicted vs actual room time, completed patients today" />
-              {acc && (
-                <div className="mt-4 grid grid-cols-2 gap-2">
-                  {[
-                    ['Completed', String(acc.n)],
-                    ['MAE (P50)', acc.mae_p50_min !== undefined ? `${fixed(acc.mae_p50_min, 2)} min` : '—'],
-                    ['P80 coverage', acc.coverage_p80 !== undefined ? pct(acc.coverage_p80) : '—'],
-                    ['P90 coverage', acc.coverage_p90 !== undefined ? pct(acc.coverage_p90) : '—'],
-                  ].map(([k, v]) => (
-                    <div key={k} className="rounded-xl bg-canvas px-3 py-2">
-                      <div className="text-[11px] text-muted">{k}</div>
-                      <div className="num text-[17px] font-semibold text-ink">{v}</div>
-                    </div>
-                  ))}
-                  {acc.synthetic_holdout && (
-                    <p className="num col-span-2 text-[11px] text-muted">
-                      Synthetic hold-out (n={acc.synthetic_holdout.active.n}): MAE {fixed(acc.synthetic_holdout.active.mae_p50, 2)} min · P80 {pct(acc.synthetic_holdout.active.coverage_p80)} · P90 {pct(acc.synthetic_holdout.active.coverage_p90)}
-                    </p>
-                  )}
-                </div>
-              )}
-            </Card>
+            <AccuracyCard acc={acc} />
           </div>
         </div>
       </div>

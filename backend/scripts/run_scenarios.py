@@ -29,6 +29,7 @@ def run_one(name: str, *, until: float, approve_after: float, seed: int | None) 
     from app.models import EmergencyCase, SimState, TransferCase, User
     from app.services.analytics import kpis
     from app.services.clock import SimNow
+    from app.services.predictions import accuracy
     from app.simulation.engine import engine
     from app.simulation.scenarios import reset_day, seed_reference
 
@@ -53,6 +54,7 @@ def run_one(name: str, *, until: float, approve_after: float, seed: int | None) 
             st = db.get(SimState, 1)
             now = SimNow(st.service_day, st.sim_minute)
             k = kpis(db, now)
+            acc = accuracy(db)
             ems = db.scalars(select(EmergencyCase)).all()
             trs = db.scalars(select(TransferCase)).all()
             for t in trs:
@@ -68,6 +70,7 @@ def run_one(name: str, *, until: float, approve_after: float, seed: int | None) 
                 "emergencies": f"{sum(1 for e in ems if e.status == 'completed')}/{len(ems)}",
                 "transfers": f"{sum(1 for t in trs if t.status == 'scanned')}/{len(trs)}",
                 "approvals": approvals, "secs": time.perf_counter() - t0,
+                "cov80": acc.get("coverage_p80"), "cov90": acc.get("coverage_p90"), "n_pred": acc.get("n", 0),
             }
 
 
@@ -128,13 +131,19 @@ def main() -> None:
     for name in args.scenarios or list(SCENARIOS):
         print(f"running {name} …", flush=True)
         rows.append(run_one(name, until=until, approve_after=args.approve_after, seed=args.seed))
-    hdr = f"{'scenario':18s} {'pts':>4s} {'done':>4s} {'wait':>6s} {'p90':>6s} {'d2ct':>6s} {'CT-1':>5s} {'CT-2':>5s} {'emerg':>6s} {'xfer':>5s} {'appr':>4s} {'sec':>5s}"
+    hdr = f"{'scenario':18s} {'pts':>4s} {'done':>4s} {'wait':>6s} {'p90':>6s} {'d2ct':>6s} {'CT-1':>5s} {'CT-2':>5s} {'emerg':>6s} {'xfer':>5s} {'appr':>4s} {'cov80':>5s} {'cov90':>5s} {'sec':>5s}"
     print("\n" + hdr + "\n" + "-" * len(hdr))
     for r in rows:
         d2ct = f"{r['door_to_ct']:.1f}" if r["door_to_ct"] is not None else "—"
         print(f"{r['scenario']:18s} {r['patients']:4d} {r['completed']:4d} {r['avg_wait']:6.1f} {r['p90_wait']:6.1f} {d2ct:>6s} "
-              f"{r['util_ct1']:5.0%} {r['util_ct2']:5.0%} {r['emergencies']:>6s} {r['transfers']:>5s} {r['approvals']:4d} {r['secs']:5.1f}")
-    print("\nwait = ready→room-in minutes (scanned patients); d2ct = emergency door-to-scan; synthetic data only.")
+              f"{r['util_ct1']:5.0%} {r['util_ct2']:5.0%} {r['emergencies']:>6s} {r['transfers']:>5s} {r['approvals']:4d} "
+              f"{_pct(r['cov80']):>5s} {_pct(r['cov90']):>5s} {r['secs']:5.1f}")
+    print("\nwait = ready→room-in minutes (scanned patients); d2ct = emergency door-to-scan; cov80/cov90 = share of "
+          "completed scans whose actual room time was within the predicted P80/P90 (nominal 80%/90%); synthetic data only.")
+
+
+def _pct(v: float | None) -> str:
+    return "—" if v is None else f"{v:.0%}"
 
 
 if __name__ == "__main__":

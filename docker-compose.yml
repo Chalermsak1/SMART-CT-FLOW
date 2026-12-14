@@ -29,7 +29,10 @@ services:
       retries: 20
 
   backend:
-    build: ./backend
+    build:
+      context: ./backend
+      args:
+        ML_EXTRAS: ${SMARTCT_ML_EXTRAS:-false}
     depends_on:
       db: { condition: service_healthy }
       redis: { condition: service_healthy }

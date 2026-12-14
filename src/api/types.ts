@@ -516,3 +516,15 @@ export interface MachineStatusBody {
   expected_minutes?: number;
   expected_row_version?: number;
 }
+
+/** GET /ai/accuracy — live predicted-vs-actual room time plus how the active model is calibrated. */
+export interface AccuracyReport {
+  n: number;
+  mae_p50_min?: number;
+  bias_min?: number;
+  coverage_p80?: number;
+  coverage_p90?: number;
+  targets?: { p80: number; p90: number };
+  calibration?: { model: string; method: string; factors: Partial<Record<'p50' | 'p80' | 'p90', number>>; protocols_calibrated?: number };
+  synthetic_holdout?: { active_model: string; active: { mae_p50: number; coverage_p80: number; coverage_p90: number; n: number } };
+}

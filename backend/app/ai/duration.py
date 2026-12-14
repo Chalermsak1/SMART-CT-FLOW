@@ -162,10 +162,12 @@ class BaselineDurationModel:
     label = "baseline-components-fw-1.0"
 
     def __init__(self, specs: dict[str, C.MachineSpec] | None = None, calibration: dict[str, float] | None = None,
-                 history_weight: float = 0.25, model_sigma: float = MODEL_SIGMA):
+                 history_weight: float = 0.25, model_sigma: float = MODEL_SIGMA,
+                 spread: dict[float, float] | None = None):
         self.model_sigma = model_sigma
         self.specs = specs or C.default_machine_specs()
-        self.calibration = calibration or {}
+        self.calibration = calibration or {}  # per-protocol median factors
+        self.spread = spread or {}  # conformal P80/P90 factors (see baseline_spread)
         self.history_weight = history_weight
 
     def predict(self, x: DurationInput) -> DurationPrediction:
@@ -194,6 +196,10 @@ class BaselineDurationModel:
             adjustments["historical_blend"] = {"prior_room_min": x.prior_room_min, "weight": self.history_weight,
                                                "factor": round(hist_factor, 3)}
         qs = {q: v * factor for q, v in qs.items()}
+        if self.spread:
+            qs[0.8] = max(qs[0.5], qs[0.8] * self.spread.get(0.8, 1.0))
+            qs[0.9] = max(qs[0.8], qs[0.9] * self.spread.get(0.9, 1.0))
+            adjustments["spread_factors"] = {f"p{int(q * 100)}": f for q, f in sorted(self.spread.items())}
         mean *= factor
         std = math.sqrt(var) * factor
         phases: dict = {}
@@ -230,23 +236,30 @@ def encode(x: DurationInput) -> list[float]:
     ]
 
 
+QUANTILES = (0.5, 0.8, 0.9)
+
+
 class QuantileGBMDurationModel:
+    """P50/P80/P90 quantile regressors plus split-conformal calibration factors (multiplicative, per quantile)."""
+
     def __init__(self, models: dict[float, object], label: str, algorithm: str,
-                 baseline: BaselineDurationModel | None = None):
+                 baseline: BaselineDurationModel | None = None, calibration: dict[float, float] | None = None):
         self.models = models
         self.label = label
         self.algorithm = algorithm
         self.baseline = baseline or BaselineDurationModel()
+        self.calibration = calibration or {}
 
-    def _raw(self, X: np.ndarray) -> np.ndarray:
+    def _uncalibrated(self, X: np.ndarray) -> np.ndarray:
         # Small batches: a single thread avoids ~70 ms of OpenMP start-up per call (≈2–3 ms instead).
         from threadpoolctl import threadpool_limits
 
         with threadpool_limits(1) if len(X) <= 256 else contextlib.nullcontext():
-            preds = np.column_stack([np.asarray(self.models[q].predict(X), dtype=float).reshape(-1)
-                                     for q in (0.5, 0.8, 0.9)])
-        preds = np.sort(np.maximum(preds, 0.5), axis=1)  # enforce P50 <= P80 <= P90
-        return preds
+            return np.column_stack([np.asarray(self.models[q].predict(X), dtype=float).reshape(-1) for q in QUANTILES])
+
+    def _raw(self, X: np.ndarray) -> np.ndarray:
+        preds = self._uncalibrated(X) * np.array([self.calibration.get(q, 1.0) for q in QUANTILES])
+        return np.sort(np.maximum(preds, 0.5), axis=1)  # enforce P50 <= P80 <= P90
 
     def predict(self, x: DurationInput) -> DurationPrediction:
         x.validate()
@@ -288,44 +301,95 @@ def evaluate(model_predict, xs: list[DurationInput], y: np.ndarray) -> dict:
     }
 
 
+def _fit_quantile_models(algorithm: str, X: np.ndarray, y: np.ndarray, seed: int) -> dict[float, object]:
+    models: dict[float, object] = {}
+    if algorithm == "sklearn_hgb":
+        from sklearn.ensemble import HistGradientBoostingRegressor
+
+        for q in QUANTILES:
+            m = HistGradientBoostingRegressor(loss="quantile", quantile=q, max_iter=300, learning_rate=0.06,
+                                              max_leaf_nodes=31, min_samples_leaf=20,
+                                              categorical_features=np.array(CATEGORICAL), random_state=seed)
+            m.fit(X, y)
+            models[q] = m
+    elif algorithm == "lightgbm":
+        try:
+            from lightgbm import LGBMRegressor  # type: ignore
+        except ImportError as exc:
+            raise ValueError("lightgbm is not installed; pip install -r requirements-ml.txt or use sklearn_hgb") from exc
+        cat_idx = [i for i, c in enumerate(CATEGORICAL) if c]
+        for q in QUANTILES:
+            m = LGBMRegressor(objective="quantile", alpha=q, n_estimators=400, learning_rate=0.05, num_leaves=31,
+                              min_child_samples=20, random_state=seed, verbose=-1)
+            m.fit(X, y, categorical_feature=cat_idx)
+            models[q] = m
+    elif algorithm == "catboost":
+        try:
+            from catboost import CatBoostRegressor  # type: ignore
+        except ImportError as exc:
+            raise ValueError("catboost is not installed; pip install -r requirements-ml.txt or use sklearn_hgb") from exc
+        for q in QUANTILES:
+            m = CatBoostRegressor(loss_function=f"Quantile:alpha={q}", iterations=500, depth=6, verbose=False,
+                                  random_seed=seed, thread_count=-1, allow_writing_files=False)
+            m.fit(X, y)
+            models[q] = m
+    else:
+        raise ValueError(f"unknown algorithm {algorithm}")
+    return models
+
+
+def conformal_factors(raw: np.ndarray, y: np.ndarray) -> dict[float, float]:
+    """Split-conformal calibration on log-ratio scores: for each quantile q the factor c_q is the
+    ceil((n+1)q)/n empirical quantile of y / q_hat, so that y <= c_q * q_hat holds with probability >= q on
+    exchangeable new data (P50 uses the plain median ratio). Multiplicative, because durations are
+    heteroscedastic (longer exams vary more)."""
+    n = len(y)
+    out: dict[float, float] = {}
+    for j, q in enumerate(QUANTILES):
+        ratios = np.sort(y / np.maximum(raw[:, j], 0.5))
+        level = 0.5 if q == 0.5 else min(1.0, math.ceil((n + 1) * q) / n)
+        out[q] = round(float(np.quantile(ratios, level, method="higher")), 4)
+    return out
+
+
+def baseline_spread(model: BaselineDurationModel, xs: list[DurationInput], y: np.ndarray | list[float]) -> dict[float, float]:
+    """Conformal P80/P90 factors for the baseline, fitted on labelled history (the median is left to the
+    per-protocol calibration). Computed against the model *without* spread, so refitting on the same history is
+    idempotent. Clamped to [0.8, 1.6] so a short or odd history cannot collapse or explode the band."""
+    unspread = BaselineDurationModel(model.specs, calibration=model.calibration, history_weight=model.history_weight,
+                                     model_sigma=model.model_sigma)
+    raw = np.array([[p.p50, p.p80, p.p90] for p in (unspread.predict(x) for x in xs)])
+    f = conformal_factors(raw, np.asarray(y, dtype=float))
+    return {q: min(1.6, max(0.8, f[q])) for q in (0.8, 0.9)}
+
+
 def train_duration_model(xs: list[DurationInput], y: np.ndarray, *, algorithm: str = "sklearn_hgb",
-                         test_fraction: float = 0.2, seed: int = 7, label: str | None = None) -> tuple[QuantileGBMDurationModel, dict]:
-    """Train P50/P80/P90 quantile models; returns the model and holdout metrics (vs. the baseline)."""
+                         test_fraction: float = 0.2, calibration_fraction: float = 0.2, seed: int = 7,
+                         label: str | None = None) -> tuple[QuantileGBMDurationModel, dict]:
+    """Train P50/P80/P90 quantile models, calibrate them on a held-out calibration split, and report holdout
+    metrics (calibrated, uncalibrated and the transparent baseline) on a separate test split."""
     if len(xs) != len(y) or len(xs) < 200:
         raise ValueError("need at least 200 labelled samples")
     rng = np.random.default_rng(seed)
     idx = rng.permutation(len(xs))
     n_test = max(50, int(len(xs) * test_fraction))
-    test_idx, train_idx = idx[:n_test], idx[n_test:]
+    n_cal = max(50, int(len(xs) * calibration_fraction))
+    test_idx, cal_idx, train_idx = idx[:n_test], idx[n_test:n_test + n_cal], idx[n_test + n_cal:]
     X = np.array([encode(x) for x in xs], dtype=float)
-    models: dict[float, object] = {}
-    if algorithm == "sklearn_hgb":
-        from sklearn.ensemble import HistGradientBoostingRegressor
-
-        for q in (0.5, 0.8, 0.9):
-            m = HistGradientBoostingRegressor(loss="quantile", quantile=q, max_iter=300, learning_rate=0.06,
-                                              max_leaf_nodes=31, min_samples_leaf=20,
-                                              categorical_features=np.array(CATEGORICAL), random_state=seed)
-            m.fit(X[train_idx], y[train_idx])
-            models[q] = m
-    elif algorithm == "catboost":
-        try:
-            from catboost import CatBoostRegressor  # type: ignore
-        except ImportError as exc:  # pragma: no cover - optional dependency
-            raise ValueError("catboost is not installed; pip install catboost or use sklearn_hgb") from exc
-        for q in (0.5, 0.8, 0.9):  # pragma: no cover - optional dependency
-            m = CatBoostRegressor(loss_function=f"Quantile:alpha={q}", iterations=500, depth=6, verbose=False,
-                                  random_seed=seed)
-            m.fit(X[train_idx], y[train_idx])
-            models[q] = m
-    else:
-        raise ValueError(f"unknown algorithm {algorithm}")
+    models = _fit_quantile_models(algorithm, X[train_idx], y[train_idx], seed)
     model = QuantileGBMDurationModel(models, label or f"duration-{algorithm}", algorithm)
+    raw_cal = model._uncalibrated(X[cal_idx])
+    uncalibrated_test = evaluate(model.predict, [xs[i] for i in test_idx], y[test_idx])
+    model.calibration = conformal_factors(raw_cal, y[cal_idx])
     test_x = [xs[i] for i in test_idx]
     metrics = {
         "model": evaluate(model.predict, test_x, y[test_idx]),
+        "model_uncalibrated": uncalibrated_test,
         "baseline": evaluate(BaselineDurationModel().predict, test_x, y[test_idx]),
+        "calibration": {"method": "split-conformal, multiplicative (log-ratio scores)",
+                        "factors": {f"p{int(q * 100)}": f for q, f in model.calibration.items()}},
         "n_train": int(len(train_idx)),
+        "n_calibration": int(len(cal_idx)),
         "n_test": int(len(test_idx)),
     }
     metrics["mae_improvement_pct"] = round(
@@ -337,14 +401,15 @@ def save_model(model: QuantileGBMDurationModel, path: Path) -> None:
     import joblib
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    joblib.dump({"models": model.models, "label": model.label, "algorithm": model.algorithm}, path)
+    joblib.dump({"models": model.models, "label": model.label, "algorithm": model.algorithm,
+                 "calibration": model.calibration}, path)
 
 
 def load_model(path: Path) -> QuantileGBMDurationModel:
     import joblib
 
     d = joblib.load(path)
-    return QuantileGBMDurationModel(d["models"], d["label"], d["algorithm"])
+    return QuantileGBMDurationModel(d["models"], d["label"], d["algorithm"], calibration=d.get("calibration"))
 
 
 class DurationRegistry:
@@ -355,8 +420,9 @@ class DurationRegistry:
         self.active: DurationModel = self.baseline
         self.active_version_id: int | None = None
 
-    def set_calibration(self, calibration: dict[str, float]) -> None:
+    def set_calibration(self, calibration: dict[str, float], spread: dict[float, float] | None = None) -> None:
         self.baseline.calibration = calibration
+        self.baseline.spread = spread or {}
 
     def activate(self, model: DurationModel, version_id: int | None) -> None:
         self.active = model

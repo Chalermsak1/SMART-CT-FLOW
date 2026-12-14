@@ -181,7 +181,7 @@ class EtaRequest(Strict):
 
 
 class TrainRequest(Strict):
-    algorithm: Literal["sklearn_hgb", "catboost"] = "sklearn_hgb"
+    algorithm: Literal["sklearn_hgb", "lightgbm", "catboost"] = "sklearn_hgb"
     samples: int = Field(default=3000, ge=300, le=50000)
     seed: int = 7
     activate: bool = False
