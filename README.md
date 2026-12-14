@@ -90,15 +90,19 @@ deployment).
 |---|---|
 | Sign-in dialog, role badge, sign-out | `POST /api/v1/auth/login`, `GET /auth/me`; token kept in `sessionStorage` |
 | Live view: machine cards, queues, P50/P90 countdowns, KPIs, prep bays | `GET /queue/snapshot` + `snapshot` pushes on `/ws/operations` |
-| Connection pill (Live / Reconnecting / Polling) | WebSocket with exponential back-off + jitter; REST polling every 5 s while the socket is down; last state kept with a banner |
+| Connection pill (Live / Reconnecting / Polling) | `/ws/operations`: the client sends `{"type":"auth","token":…}` as its first message (a token in the URL is refused with close code 4400, missing/invalid auth closes with 4401); exponential back-off + jitter; REST polling every 5 s while the socket is down; last state kept with a banner |
 | Inject Emergency → routing preview | `POST /emergencies/what-if` (CP-SAT dry run per scanner, nothing saved) |
 | Propose Re-Route → Approve & Commit / Reject | `POST /emergencies` (proposal) → `POST /emergencies/{id}/approve` with `expected_active_version` + `Idempotency-Key` |
 | Schedule Approvals panel | pending versions from the snapshot; review (`GET /scheduler/plans/{id}`), approve, reject, re-optimize, re-preview a refused emergency proposal |
-| Transfer cards + route map | transfers in the snapshot (simulated ambulance position, ETA band, predicted CT-ready); accept / report traffic delay (`transfers:write`) |
+| Version history & rollback | `GET /scheduler/plans`; **Restore** a superseded version as a new version with a reason (`POST /scheduler/plans/{id}/rollback`, `scheduler:approve`) |
+| Machine card: Report downtime / Mark available | `PUT /machines/{id}/status` with the machine row version; returns the downtime re-plan, which still needs approval (`machines:write`) |
+| Queue priority chip (P1–P3) | `PUT /examinations/{id}/priority` with an audited reason (`exams:priority`, radiologist); applies at the next approved re-plan |
+| Transfer cards + route map | transfers in the snapshot (simulated ambulance position, ETA band, predicted CT-ready); **New referral** (`POST /transfers`, hospitals from `GET /transfers/hospitals`), accept, patient ready, ambulance departed, report traffic delay (`transfers:write`) |
 | Event log | operational events (`events` in the snapshot + `event` pushes) |
-| Notification bell | `GET /notifications`, read / read-all; critical pushes also appear as toasts |
+| Notification bell | `GET /notifications`, read / read-all; critical pushes and staff-facing warnings also appear as toasts (patient-facing OPD/IPD updates stay in the list) |
 | Digital Twin → *Server validation* | `POST /analytics/simulate` (independent Python DES, traditional vs. smart) |
-| AI Predictor → *Live operations models* | `POST /ai/predict/duration`, `GET /ai/forecast/emergencies`, `GET /analytics/process-mining`, `GET /ai/accuracy` |
+| Digital Twin → *Shadow Mode* | `POST /shadow/run` (live snapshot: current schedule vs. AI plan by strategy; full-day replay: traditional vs. smart) and `GET /shadow/results`; marked *Not committed*, active version shown unchanged |
+| AI Predictor → *Live operations models* | `POST /ai/predict/duration`, `GET /ai/forecast/emergencies`, `GET /analytics/process-mining`, `GET /ai/accuracy` (live P80/P90 coverage against the 80/90% targets and how the active model is calibrated) |
 
 Buttons a role may not use are disabled with an explanation; the server enforces the same RBAC
 (403) and audits denials.
@@ -120,9 +124,10 @@ Buttons a role may not use are disabled with an explanation; the server enforces
   schedule (e.g. a just-accepted transfer) gets a covering re-plan — both still await human approval, so
   no patient silently drops out of the queue.
 - **Prediction & optimisation (phase 3).** Transparent component baseline (Fenton–Wilkinson log-normal
-  sums + epistemic term) with per-protocol calibration learned from completed sessions; optional
-  quantile gradient boosting (scikit-learn HGB; CatBoost if installed) with registry, activation and
-  restore on restart; transfer ETA with reported delays; seasonal Poisson emergency-demand forecast with
+  sums + epistemic term) with per-protocol median calibration and conformal P80/P90 spread factors
+  refitted from completed sessions; optional quantile gradient boosting (scikit-learn HGB by default;
+  LightGBM or CatBoost with `pip install -r requirements-ml.txt`, or `SMARTCT_ML_EXTRAS=true` for the Docker
+  image) with split-conformal calibration on a held-out set, registry, activation and restore on restart; transfer ETA with reported delays; seasonal Poisson emergency-demand forecast with
   backtest; smart batching (contrast/protocol changeover); notifications with de-duplication,
   update-in-place, retry with back-off, read status and history.
 - **Inter-hospital transfers (phase 4).** Request → accept → patient ready → depart → arrive → CT-ready;
@@ -131,10 +136,11 @@ Buttons a role may not use are disabled with an explanation; the server enforces
   and `$validate` (mock adapter — not a certified integration).
 - **Shadow Mode.** Runs the optimiser or a full-day replay beside operations on a read-only session guard
   (any write raises); compares outcomes; never commits a schedule.
-- **Platform.** 89 REST operations under `/api/v1` (+ `/fhir/r4`, `/health`), WebSocket
-  `/ws/operations` (JWT, topics, ping/pong), JWT + 7-role RBAC, audit trail (incl. denied attempts),
+- **Platform.** 80 REST operations under `/api/v1`, 9 FHIR R4 operations and `/health`; WebSocket
+  `/ws/operations` (JWT in the first message — never in the URL, topics, ping/pong), JWT + 7-role RBAC, audit trail (incl. denied attempts),
   idempotency keys, login rate limiting, request IDs, security headers, Alembic migrations
-  (PostgreSQL; SQLite fallback), Redis pub/sub fan-out when configured.
+  (PostgreSQL; SQLite fallback), Redis pub/sub fan-out when configured (with per-process client presence,
+  so the engine process keeps pushing snapshots and delivering notifications to clients of other processes).
 
 ## Scenarios
 
@@ -157,6 +163,7 @@ python scripts/run_scenarios.py                    # every scenario end-to-end, 
 python scripts/run_scenarios.py multi_emergency --approve-after 3
 python scripts/seed.py --scenario high_volume      # seed the configured database
 python scripts/train_models.py --samples 6000      # train + evaluate the quantile model (add --activate)
+python scripts/load_test.py --api http://localhost:18101 --api http://localhost:18102 --clients 200  # multi-process
 ```
 
 `run_scenarios.py` simulates the human approver (`--approve-after N` minutes, `-1` = never) and says so in
@@ -173,25 +180,59 @@ protection, immutable versions / approval / rollback / idempotency, re-planning 
 proposals invalidated by another approval, RBAC and API security, predictions and calibration, notifications + WebSocket, FHIR, Shadow
 Mode isolation (table fingerprints unchanged), transfers, scenarios, and 95 / 120 / 200-patient scale runs.
 
-Frontend: `npm run lint && npm run build`. Browser end-to-end checks (sign-in, live data, emergency
-propose → approve across roles, notifications, twin/predictor server panels, server restart →
-reconnection, fallback to the offline demo) were run with Playwright during development; that script is
-not part of the repository.
+Frontend: `npm test` (Vitest + Testing Library: WebSocket client, approval/rollback, Shadow Mode,
+downtime, priority and transfer controls, accuracy card, tab loading, chart data vs. simulation),
+`npm run lint && npm run build`.
+
+Browser end-to-end checks (headless Chromium through `playwright-core`; install it once with
+`npx playwright-core install chromium-headless-shell`). See [`docs/DEMO.md`](docs/DEMO.md) for set-up:
+
+| Script | Checks |
+|---|---|
+| `npm run e2e:backend` | sign-in, live data, emergency propose → approve across roles, clinical priority, downtime re-plan, rollback, notifications, Shadow Mode, transfer referral workflow, predictor panels, optional server restart → reconnection (`E2E_STOP_CMD` / `E2E_START_CMD`), offline fallback |
+| `npm run e2e:a11y` | axe-core WCAG 2.0–2.2 A/AA rules on the sign-in dialog and every view, server mode and offline demo |
+| `npm run e2e:demo` | the 14 frontend acceptance checks in the offline demo |
+
+CI: [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the backend tests (with a Redis service),
+frontend lint / type check / unit tests / build, and the three browser suites against a live backend.
 
 ## Configuration
 
 See [`backend/.env.example`](backend/.env.example). Key variables: `SMARTCT_DATABASE_URL`,
 `SMARTCT_REDIS_URL`, `SMARTCT_JWT_SECRET`, `SMARTCT_DEMO_PASSWORD`, `SMARTCT_CORS_ORIGINS`,
-`SMARTCT_SIM_SPEED`, `SMARTCT_SIM_AUTOSTART`, `SMARTCT_OPTIMIZER_TIME_LIMIT_S`, `SMARTCT_PLANNING_QUANTILE`.
+`SMARTCT_SIM_SPEED`, `SMARTCT_SIM_AUTOSTART`, `SMARTCT_OPTIMIZER_TIME_LIMIT_S`, `SMARTCT_PLANNING_QUANTILE`,
+`SMARTCT_OPTIMIZER_DETERMINISTIC` (same input → same plan under any CPU load; on by default only in the test
+environment), and for Docker builds `SMARTCT_ML_EXTRAS=true` (LightGBM + CatBoost).
 
 ## Known limitations
 
 - Synthetic data and a simulated clock throughout; models are trained and evaluated on synthetic data
-  only. Quantile coverage is close to, not at, nominal levels (see `GET /api/v1/ai/accuracy`).
+  only. After calibration, coverage on synthetic data is near nominal: trained models 0.80–0.81 (P80) and
+  0.90–0.91 (P90) on 3,000 fresh samples; the live baseline 76–80% / 90–95% over full simulated days. Real
+  data could behave differently — watch *Prediction accuracy* (`GET /api/v1/ai/accuracy`).
 - FHIR R4 support is a mock adapter (resource shapes + validation), not a certified interface; no real
   HIS/RIS/PACS, GPS or traffic integration exists.
 - CP-SAT runs with a few-second budget and a rolling window (24 jobs) plus a greedy tail; results are
-  good but not proven optimal.
-- One simulation engine per database (lease-based); horizontal scaling of the API relies on Redis
-  fan-out and has not been load-tested.
+  good but not proven optimal. With a wall-clock budget (the default outside tests) two runs on the same
+  input can return different, equally valid plans under different CPU load; set
+  `SMARTCT_OPTIMIZER_DETERMINISTIC=true` for reproducible demos.
+- One simulation engine per database (lease-based). Several API processes can share PostgreSQL + Redis:
+  `scripts/load_test.py` with two processes on one laptop (synthetic day, not a capacity guarantee) kept
+  200 WebSocket clients on live snapshots (~0.9/s, worst gap 1.3 s, none starved), delivered 4,000/4,000
+  cross-process events (p50 70 ms, p95 ≈ 320 ms) and served 49 HTTP requests/s. `GET /queue/snapshot` costs
+  ≈ 39 ms of one process (27 queries ≈ 13 ms; the rest is loading ≈ 1,200 ORM rows and computing KPIs), so a
+  process serves ≈ 25 per second and more concurrent callers queue (p50 ≈ 0.2 s at 8, ≈ 0.85 s at 32). The
+  UI fetches it on load and after the user's own actions, and polls it every 5 s only while its WebSocket is
+  down (otherwise snapshots are pushed). If many clients lose the WebSocket at once, add processes or cache
+  it per engine tick. Writes racing the engine tick in another
+  process can return 409 *modified concurrently* (no lost update; the client retries); within one process a
+  lock serialises them. The Docker image runs one process by default.
 - The offline demo and the server use different simulation engines, so their numbers differ.
+- The access token lives in `sessionStorage` (cleared when the tab closes), so script injected into the page
+  could read it. The UI image's nginx sends a strict Content-Security-Policy (same-origin scripts and
+  connections only, no inline script, no framing) that blocks the usual ways to inject or exfiltrate; an
+  HttpOnly cookie with CSRF protection would remove that exposure and is the next step before real use.
+- Accessibility: axe-core (WCAG 2.0–2.2 A/AA) passes on every view, and six colour tokens were darkened
+  for 4.5:1 text contrast (`--color-subtle`, `--color-muted`, `--color-primary`, `--color-success`,
+  `--color-warning`, `--color-teal` in `src/index.css`). Automated rules cover only part of WCAG; screen
+  reader (VoiceOver/NVDA) and keyboard-only passes are manual and listed in `docs/DEMO.md`.
