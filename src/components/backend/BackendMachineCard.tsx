@@ -5,6 +5,7 @@ import { CATEGORY_CLASS, LANE_LABEL, examLabel } from '../../lib/backendView';
 import { CLASS_TONE, MOBILITY_LABEL, clock, cn, countdown, fixed, pct } from '../../lib/format';
 import { Badge, Card, Progress, StatusDot } from '../layout/primitives';
 import { MachineStatusControl } from './MachineStatusControl';
+import { PriorityControl } from './PriorityControl';
 
 const MOBILITY_ICON: Record<ApiMobility, LucideIcon> = { ambulatory: Footprints, wheelchair: Accessibility, stretcher: BedSingle, icu: HeartPulse };
 
@@ -97,13 +98,13 @@ const PHASE_LABEL: Record<MachineSnapshot['phase'], string> = {
 function QueueRow({ q, t }: { q: QueueItem; t: number }) {
   const ready = q.status === 'ready' || (q.ready !== null && q.ready <= t);
   return (
-    <li className={cn('flex items-center gap-2 rounded-lg px-2 py-1.5 text-[12px]', q.is_emergency ? 'bg-red-50/70' : 'odd:bg-canvas/70')}>
+    <li className={cn('flex flex-wrap items-center gap-2 rounded-lg px-2 py-1.5 text-[12px]', q.is_emergency ? 'bg-red-50/70' : 'odd:bg-canvas/70')}>
       <span className="num w-5 shrink-0 text-right font-semibold text-subtle">{q.position}</span>
       <span className="font-mono font-semibold text-ink">{q.pseudo_id}</span>
       <span className={cn('rounded px-1 py-px text-[9.5px] font-semibold ring-1 ring-inset', CLASS_TONE[CATEGORY_CLASS[q.category]])}>{CATEGORY_CLASS[q.category]}</span>
       <span className="truncate text-ink-2">{examLabel(q)}</span>
       {q.lane_assist && <Badge tone="teal">lane assist</Badge>}
-      {q.priority === 1 && !q.is_emergency && <Badge tone="warning">P1</Badge>}
+      {!q.is_emergency && <PriorityControl examId={q.exam_id} pseudoId={q.pseudo_id} priority={q.priority} />}
       <span className="num ml-auto shrink-0 text-muted" title={`Predicted room occupancy P50 ${fixed(q.est_p50)} / P90 ${fixed(q.est_p90)} min`}>
         {ready ? <span className="font-medium text-success">ready</span> : q.arrived === null ? 'not arrived' : 'in prep'} · start ~{q.projected_start !== null ? clock(q.projected_start) : '—'} · {fixed(q.est_p50, 0)}–{fixed(q.est_p90, 0)}m
       </span>

@@ -139,6 +139,8 @@ export const api = {
   rejectPlan: (id: number, reason: string) => request<PlanSummary>(v1(`/scheduler/plans/${id}/reject`), { method: 'POST', body: { reason } }),
   optimize: (reason: string) => request<PlanSummary>(v1('/scheduler/optimize'), { method: 'POST', body: { reason }, timeoutMs: 45_000 }),
 
+  setExamPriority: (examId: number, priority: 1 | 2 | 3, reason: string) =>
+    request<unknown>(v1(`/examinations/${examId}/priority`), { method: 'PUT', body: { priority, reason } }),
   hospitals: () => request<HospitalInfo[]>(v1('/transfers/hospitals')),
   createTransfer: (body: TransferCreateBody, key: string) =>
     request<{ id: number; code: string }>(v1('/transfers'), { method: 'POST', body, idempotencyKey: key, timeoutMs: 45_000 }),
