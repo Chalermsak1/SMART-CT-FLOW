@@ -225,7 +225,8 @@ environment), and for Docker builds `SMARTCT_ML_EXTRAS=true` (LightGBM + CatBoos
   UI fetches it on load and after the user's own actions, and polls it every 5 s only while its WebSocket is
   down (otherwise snapshots are pushed). If many clients lose the WebSocket at once, add processes or cache
   it per engine tick. Writes racing the engine tick in another
-  process can return 409 *modified concurrently* (no lost update; the client retries); within one process a
+  process can return 409 *modified concurrently*: nothing is overwritten, the UI shows the conflict and the
+  user re-checks and retries (no automatic retry; the load-test script does retry); within one process a
   lock serialises them. The Docker image runs one process by default.
 - The offline demo and the server use different simulation engines, so their numbers differ.
 - The access token lives in `sessionStorage` (cleared when the tab closes), so script injected into the page
