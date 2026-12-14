@@ -4,6 +4,7 @@ import type { ApiMobility, CurrentExam, ExamBrief, MachineSnapshot, QueueItem } 
 import { CATEGORY_CLASS, LANE_LABEL, examLabel } from '../../lib/backendView';
 import { CLASS_TONE, MOBILITY_LABEL, clock, cn, countdown, fixed, pct } from '../../lib/format';
 import { Badge, Card, Progress, StatusDot } from '../layout/primitives';
+import { MachineStatusControl } from './MachineStatusControl';
 
 const MOBILITY_ICON: Record<ApiMobility, LucideIcon> = { ambulatory: Footprints, wheelchair: Accessibility, stretcher: BedSingle, icu: HeartPulse };
 
@@ -154,6 +155,7 @@ export function BackendMachineCard({ m, queue, utilization, t }: { m: MachineSna
         )}
         {!m.staff_ready && <Badge tone="warning">Staff not ready</Badge>}
       </div>
+      <MachineStatusControl m={m} />
 
       <div className={cn('mt-3 rounded-2xl p-4', cur ? (isEmergency ? 'bg-red-50/70' : 'bg-canvas') : 'bg-canvas/60')}>
         {cur ? (

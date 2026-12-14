@@ -65,6 +65,12 @@ def list_transfers(params: PageParams = Depends(), status: str | None = None, db
     return page([_out(db, t, user) for t in rows], total, params)
 
 
+@router.get("/hospitals", summary="Synthetic hospital directory (referring A/C, receiving B) — no patient data")
+def hospitals(db: Session = Depends(get_db), _: User = Depends(require(Perm.READ_OPERATIONS))) -> list[dict]:
+    rows = db.scalars(select(Hospital).order_by(Hospital.role.desc(), Hospital.code)).all()
+    return [{"code": h.code, "name": h.name, "role": h.role} for h in rows]
+
+
 @router.get("/{tid}")
 def get_transfer(tid: int, db: Session = Depends(get_db), user: User = Depends(require(Perm.READ_OPERATIONS))) -> dict:
     return _out(db, _get(db, tid), user)

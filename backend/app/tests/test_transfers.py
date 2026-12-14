@@ -63,3 +63,14 @@ def test_accepted_transfer_is_not_orphaned_when_its_proposal_expires(day, api):
     assert ok2.status_code == 200, ok2.text
     queued = {q["exam_id"] for qs in api("radtech", "GET", "queue/snapshot").json()["queue"].values() for q in qs}
     assert exam_id in queued
+
+
+def test_hospital_directory_lists_referring_and_receiving(day, api):
+    r = api("coordinator.a", "GET", "transfers/hospitals")
+    assert r.status_code == 200, r.text
+    by_role = {}
+    for h in r.json():
+        by_role.setdefault(h["role"], []).append(h["code"])
+    assert "HOSP-A" in by_role["referring"] and "HOSP-C" in by_role["referring"]
+    assert by_role["receiving"] == ["HOSP-B"]
+    assert api("analyst", "GET", "transfers/hospitals").status_code == 200  # directory only, no clinical data

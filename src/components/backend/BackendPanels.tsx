@@ -9,6 +9,7 @@ import { CLASS_TONE, clock, cn, countdown, fixed, pct } from '../../lib/format';
 import { KpiShell } from '../dashboard/KpiCards';
 import { Badge, Button, Card, CardHeader, Progress } from '../layout/primitives';
 import type { Tone } from '../layout/primitives';
+import { NewReferralButton, TransferActions } from './TransferControls';
 import { VersionHistory } from './VersionHistory';
 
 const errText = (e: unknown) => (e instanceof ApiError ? e.message : 'Unexpected error');
@@ -400,33 +401,13 @@ function TransferMap({ transfers, focus }: { transfers: TransferSnapshot[]; focu
 }
 
 export function BackendTransferPanel({ snap, t }: { snap: Snapshot; t: number }) {
-  const be = useBackend();
-  const toast = useToast();
   const list = [...snap.transfers].sort((a, b) => Number(a.status === 'scanned' || a.status === 'cancelled') - Number(b.status === 'scanned' || b.status === 'cancelled') || a.id - b.id);
   const [sel, setSel] = useState<number | null>(null);
-  const [busy, setBusy] = useState(false);
   const focus = list.find((x) => x.id === sel) ?? list.find((x) => x.status === 'departed') ?? list[0];
-  const canManage = be.can('transfers:write');
-
-  const act = async (what: 'accept' | 'traffic') => {
-    if (!focus) return;
-    setBusy(true);
-    try {
-      if (what === 'accept') await api.acceptTransfer(focus.id);
-      else await api.reportTraffic(focus.id, 10);
-      toast.push({ tone: what === 'traffic' ? 'warning' : 'success', title: what === 'traffic' ? `${focus.code}: +10 min traffic delay reported` : `${focus.code} accepted`, message: what === 'traffic' ? 'ETA, CT-ready time and buffer recalculated; staff notified.' : 'Pre-registered and slotted — referring hospital notified.' });
-      await be.refresh();
-    } catch (e) {
-      toast.push({ tone: 'warning', title: 'Transfer action failed', message: errText(e) });
-    } finally {
-      setBusy(false);
-    }
-  };
-
   if (!focus)
     return (
       <Card className="flex h-full flex-col p-5">
-        <CardHeader icon={Ambulance} tone="primary" title="Inter-Hospital Transfers" thai="การส่งต่อผู้ป่วย" subtitle="No transfers today." />
+        <CardHeader icon={Ambulance} tone="primary" title="Inter-Hospital Transfers" thai="การส่งต่อผู้ป่วย" subtitle="No transfers today." right={<NewReferralButton />} />
       </Card>
     );
   const prog = focus.progress_km / Math.max(0.1, focus.distance_km);
@@ -438,6 +419,7 @@ export function BackendTransferPanel({ snap, t }: { snap: Snapshot; t: number })
         title="Inter-Hospital Transfers"
         thai="การส่งต่อผู้ป่วย"
         subtitle="Simulated ambulance progress (no real GPS) · ETA and CT-ready predicted by the server · FHIR R4-shaped referral (mock adapter)"
+        right={<NewReferralButton />}
       />
       <div className="mt-3 flex flex-wrap gap-1.5" role="tablist" aria-label="Transfers">
         {list.map((x) => (
@@ -507,20 +489,7 @@ export function BackendTransferPanel({ snap, t }: { snap: Snapshot; t: number })
               </li>
             )}
           </ul>
-          {canManage && (
-            <div className="flex flex-wrap gap-1.5">
-              {focus.status === 'requested' && (
-                <Button size="sm" variant="primary" onClick={() => void act('accept')} disabled={busy}>
-                  Accept transfer
-                </Button>
-              )}
-              {(focus.status === 'departed' || focus.status === 'patient_ready' || focus.status === 'accepted') && (
-                <Button size="sm" variant="secondary" icon={TrafficCone} onClick={() => void act('traffic')} disabled={busy}>
-                  Report +10 min delay
-                </Button>
-              )}
-            </div>
-          )}
+          <TransferActions tr={focus} />
         </div>
       </div>
     </Card>

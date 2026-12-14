@@ -6,6 +6,9 @@ import type {
   EmergencyCaseResponse,
   EtaPrediction,
   ForecastResponse,
+  HospitalInfo,
+  MachineStatusBody,
+  TransferCreateBody,
   LoginResponse,
   NotificationItem,
   Page,
@@ -136,6 +139,12 @@ export const api = {
   rejectPlan: (id: number, reason: string) => request<PlanSummary>(v1(`/scheduler/plans/${id}/reject`), { method: 'POST', body: { reason } }),
   optimize: (reason: string) => request<PlanSummary>(v1('/scheduler/optimize'), { method: 'POST', body: { reason }, timeoutMs: 45_000 }),
 
+  hospitals: () => request<HospitalInfo[]>(v1('/transfers/hospitals')),
+  createTransfer: (body: TransferCreateBody, key: string) =>
+    request<{ id: number; code: string }>(v1('/transfers'), { method: 'POST', body, idempotencyKey: key, timeoutMs: 45_000 }),
+  transferPatientReady: (id: number) => request<unknown>(v1(`/transfers/${id}/patient-ready`), { method: 'POST' }),
+  setMachineStatus: (id: string, body: MachineStatusBody, key: string) =>
+    request<{ proposed_plan: { version: number } | null }>(v1(`/machines/${id}/status`), { method: 'PUT', body, idempotencyKey: key, timeoutMs: 45_000 }),
   acceptTransfer: (id: number) => request<unknown>(v1(`/transfers/${id}/accept`), { method: 'POST', timeoutMs: 45_000 }),
   departTransfer: (id: number) => request<unknown>(v1(`/transfers/${id}/depart`), { method: 'POST' }),
   reportTraffic: (id: number, delay_min: number) => request<unknown>(v1(`/transfers/${id}/traffic`), { method: 'POST', body: { delay_min } }),

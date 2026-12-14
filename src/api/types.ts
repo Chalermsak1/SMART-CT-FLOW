@@ -493,3 +493,26 @@ export interface ShadowResult {
 export type ShadowRunRequest =
   | { mode: 'live_snapshot'; strategy: 'balanced' | 'throughput' | 'patient_first' | 'batching' | 'greedy' }
   | { mode: 'day_replay'; prep_bay: boolean; lane_splitting: boolean; eta_sync: boolean };
+
+export interface HospitalInfo {
+  code: string;
+  name: string;
+  role: 'referring' | 'receiving';
+}
+
+export interface TransferCreateBody {
+  referring_code: string;
+  protocol: ApiProtocol;
+  contrast: boolean;
+  mobility: 'ambulatory' | 'wheelchair' | 'stretcher' | 'icu';
+  urgency: 'urgent' | 'semi_urgent';
+  departure_in_min: number;
+  clinical_summary?: string;
+}
+
+export interface MachineStatusBody {
+  status: 'available' | 'down' | 'maintenance';
+  reason?: string;
+  expected_minutes?: number;
+  expected_row_version?: number;
+}
