@@ -2,6 +2,7 @@ import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { api } from '../../api/client';
 import type { MachineSnapshot } from '../../api/types';
+import { axeViolations } from '../../test/axe';
 import { renderWithBackend } from '../../test/render';
 import { MachineStatusControl } from './MachineStatusControl';
 
@@ -29,6 +30,22 @@ describe('MachineStatusControl', () => {
     renderWithBackend(<MachineStatusControl m={machine('down')} />, { perms: ['machines:write'] });
     fireEvent.click(screen.getByRole('button', { name: 'Mark CT-1 available' }));
     await waitFor(() => expect(set).toHaveBeenCalledWith('CT-1', { status: 'available', expected_row_version: 4 }, expect.any(String)));
+  });
+
+  it('downtime form passes axe: labelled fields, button names contain their visible text', async () => {
+    const { container } = renderWithBackend(<MachineStatusControl m={machine('available')} />, { perms: ['machines:write'] });
+    fireEvent.click(screen.getByRole('button', { name: 'Report downtime for CT-1' }));
+    expect(await axeViolations(container)).toEqual([]);
+    // WCAG 2.5.3 label in name (not evaluated by axe in jsdom): what is shown is what speech users say
+    expect(screen.getByRole('button', { name: 'Mark CT-1 down' }).textContent?.trim()).toBe('Mark CT-1 down');
+    fireEvent.change(screen.getByLabelText('Type'), { target: { value: 'maintenance' } });
+    expect(screen.getByRole('button', { name: 'Mark CT-1 in maintenance' }).textContent?.trim()).toBe('Mark CT-1 in maintenance');
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it('shows the machine in the "available" button text it is named by', () => {
+    renderWithBackend(<MachineStatusControl m={machine('down')} />, { perms: ['machines:write'] });
+    expect(screen.getByRole('button', { name: 'Mark CT-1 available' }).textContent?.trim()).toBe('Mark CT-1 available');
   });
 
   it('renders nothing for roles without machines:write', () => {

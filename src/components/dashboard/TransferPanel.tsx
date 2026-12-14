@@ -165,7 +165,7 @@ export function TransferPanel({ transfers, records, patients, t, etaSync }: { tr
             >
               {st && <span className={cn('h-1.5 w-1.5 rounded-full', st === 'Completed' ? 'bg-success' : st === 'Awaiting Departure' ? 'bg-subtle' : st === 'Traffic Delay' ? 'bg-warning' : 'bg-primary')} aria-hidden />}
               {o.label}
-              {o.id === 'auto' && selected === 'auto' && <span className="text-white/70">· {tr.id}</span>}
+              {o.id === 'auto' && selected === 'auto' && <span className="text-white">· {tr.id}</span>}
             </button>
           );
         })}

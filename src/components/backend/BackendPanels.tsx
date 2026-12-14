@@ -432,7 +432,7 @@ export function BackendTransferPanel({ snap, t }: { snap: Snapshot; t: number })
             className={cn('inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px] font-semibold ring-1 ring-inset transition-colors', x.id === focus.id ? 'bg-primary text-white ring-primary' : 'bg-white text-ink-2 ring-black/[0.08] hover:bg-canvas')}
           >
             {x.code}
-            <span className={cn('text-[10.5px] font-medium', x.id === focus.id ? 'text-white/80' : 'text-muted')}>{TR_LABEL[x.status]}</span>
+            <span className={cn('text-[10.5px] font-medium', x.id === focus.id ? 'text-white' : 'text-muted')}>{TR_LABEL[x.status]}</span>
           </button>
         ))}
       </div>

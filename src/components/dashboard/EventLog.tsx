@@ -59,7 +59,7 @@ export function EventLog({ events, t, subtitle }: { events: SimEvent[]; t: numbe
           ]}
         />
       </div>
-      <ol className="scroll-thin mt-3 max-h-[360px] min-h-[200px] flex-1 space-y-px overflow-y-auto pr-1" aria-live="off">
+      <ol tabIndex={0} aria-label="Operational events, newest first" className="scroll-thin mt-3 max-h-[360px] min-h-[200px] flex-1 space-y-px overflow-y-auto pr-1" aria-live="off">
         {visible.length === 0 && <li className="py-8 text-center text-[13px] text-muted">No events for this filter yet.</li>}
         {visible.map((e, i) => (
           <li key={`${e.time}-${i}-${e.message}`} className={cn('flex items-start gap-3 rounded-lg px-2 py-1.5 text-[12.5px]', e.severity === 'critical' && 'bg-red-50/70')}>

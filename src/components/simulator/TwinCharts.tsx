@@ -8,7 +8,7 @@ import { Card } from '../layout/primitives';
 
 export const COLOR_A = '#94A3B8';
 export const COLOR_B = '#007AFF';
-const AXIS = { fontSize: 11, fill: '#8E8E93' };
+const AXIS = { fontSize: 11, fill: '#707075' }; // axis labels are text: 4.5:1 (matches --color-subtle)
 const GRID = '#EEF0F3';
 const TOOLTIP = {
   contentStyle: { borderRadius: 12, border: '1px solid rgba(0,0,0,0.06)', boxShadow: '0 10px 30px -12px rgba(15,23,42,0.25)', fontSize: 12, padding: '8px 10px' },

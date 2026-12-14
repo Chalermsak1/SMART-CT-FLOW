@@ -47,8 +47,8 @@ export function MachineStatusControl({ m }: { m: Pick<MachineSnapshot, 'id' | 's
   if (down)
     return (
       <div className="mt-3">
-        <Button size="sm" variant="secondary" icon={RotateCcw} onClick={() => void send('available')} disabled={busy} ariaLabel={`Mark ${m.id} available`}>
-          Mark available
+        <Button size="sm" variant="secondary" icon={RotateCcw} onClick={() => void send('available')} disabled={busy} >
+          Mark {m.id} available
         </Button>
         {err && <p className="mt-1.5 text-[12px] font-medium text-red-700">{err}</p>}
       </div>
@@ -100,8 +100,8 @@ export function MachineStatusControl({ m }: { m: Pick<MachineSnapshot, 'id' | 's
               <Button size="sm" variant="ghost" onClick={() => setOpen(false)} disabled={busy}>
                 Cancel
               </Button>
-              <Button size="sm" variant="danger" type="submit" disabled={busy || !reason.trim()} ariaLabel={`Mark ${m.id} ${kind === 'down' ? 'down' : 'in maintenance'}`}>
-                Mark down
+              <Button size="sm" variant="danger" type="submit" disabled={busy || !reason.trim()} >
+                Mark {m.id} {kind === 'down' ? 'down' : 'in maintenance'}
               </Button>
             </div>
           </div>
