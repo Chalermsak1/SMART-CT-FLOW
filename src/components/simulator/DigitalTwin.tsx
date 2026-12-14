@@ -9,6 +9,7 @@ import { ComparisonKpis } from './ComparisonKpis';
 import { Timeline } from './Timeline';
 import { TwinCharts } from './TwinCharts';
 import { TwinControls } from './TwinControls';
+import { ServerShadowMode } from '../backend/ServerShadowMode';
 import { ServerTwinValidation } from '../backend/ServerTwinValidation';
 
 function ScenarioCard({ res, tone, title, thai, features, playhead }: { res: SimulationResult; tone: 'a' | 'b'; title: string; thai: string; features: { label: string; on: boolean }[]; playhead: number }) {
@@ -111,6 +112,7 @@ function DigitalTwinView({ twin, active }: { twin: DigitalTwinState; active: boo
           {/* charts measure their container, so only mount them while visible */}
           {active && <TwinCharts comparison={comparison} flow={twin.flow} />}
           {active && <ServerTwinValidation config={config} />}
+          {active && <ServerShadowMode />}
         </div>
       </div>
 

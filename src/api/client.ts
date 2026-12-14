@@ -9,6 +9,8 @@ import type {
   LoginResponse,
   NotificationItem,
   Page,
+  ShadowResult,
+  ShadowRunRequest,
   PlanSummary,
   ProcessMiningResponse,
   SimulateResponse,
@@ -154,6 +156,9 @@ export const api = {
 
   simulate: (body: Record<string, unknown>) => request<SimulateResponse>(v1('/analytics/simulate'), { method: 'POST', body, timeoutMs: 60_000 }),
   processMining: (windowMin?: number) => request<ProcessMiningResponse>(v1(`/analytics/process-mining${windowMin ? `?window_min=${windowMin}` : ''}`)),
+
+  shadowRun: (body: ShadowRunRequest) => request<ShadowResult>(v1('/shadow/run'), { method: 'POST', body, timeoutMs: 120_000 }),
+  shadowResults: (limit = 5) => request<Page<ShadowResult>>(v1(`/shadow/results?limit=${limit}`)),
 
   notifications: (limit = 30) => request<Page<NotificationItem> & { unread: number }>(v1(`/notifications?limit=${limit}`)),
   readNotification: (id: number) => request<NotificationItem>(v1(`/notifications/${id}/read`), { method: 'POST' }),

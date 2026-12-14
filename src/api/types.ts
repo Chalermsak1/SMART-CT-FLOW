@@ -465,3 +465,31 @@ export type WsMessage =
   | { type: 'notification'; audience: string; data: NotificationItem }
   | { type: 'pong' }
   | { type: string; data?: unknown };
+
+export interface ShadowMetricComparison {
+  operational: number | null;
+  shadow: number | null;
+  delta?: number | null;
+}
+
+export interface ShadowResult {
+  id: number;
+  created_at: string;
+  mode: 'live_snapshot' | 'day_replay';
+  strategy: string;
+  service_day: string;
+  sim_at: string;
+  base_plan_id: number | null;
+  config: Record<string, unknown>;
+  operational_metrics: Record<string, unknown>;
+  shadow_metrics: Record<string, unknown>;
+  comparison: Record<string, ShadowMetricComparison | { moved_machine: number; shifted_5min: number }>;
+  events_replayed: number;
+  solver: { status?: string; solve_ms?: number; validation_errors?: unknown[] };
+  committed: boolean;
+  alternative_schedule_size: number;
+}
+
+export type ShadowRunRequest =
+  | { mode: 'live_snapshot'; strategy: 'balanced' | 'throughput' | 'patient_first' | 'batching' | 'greedy' }
+  | { mode: 'day_replay'; prep_bay: boolean; lane_splitting: boolean; eta_sync: boolean };
