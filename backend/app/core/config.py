@@ -74,11 +74,16 @@ class Settings(BaseSettings):
     optimizer_time_limit_s: float = 2.5
     optimizer_workers: int = 8
     optimizer_window: int = 24
+    # Deterministic solving: same input → same plan under any CPU load, at the cost of single-threaded search.
+    # Unset = on in the test environment (reproducible tests and scenario runs), off otherwise (wall-clock budget).
+    optimizer_deterministic: bool | None = None
     planning_quantile: str = Field(default="p80", pattern="^(p50|p80|p90)$")
     model_dir: str = "ml_models"
 
     @model_validator(mode="after")
     def _secrets(self) -> "Settings":
+        if self.optimizer_deterministic is None:
+            self.optimizer_deterministic = self.environment == "test"
         if not self.jwt_secret and self.jwt_secret_file:
             self.jwt_secret = _load_or_create_secret(Path(self.jwt_secret_file), create=self.environment != "production")
         if not self.jwt_secret:

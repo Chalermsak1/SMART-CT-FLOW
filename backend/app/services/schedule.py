@@ -58,7 +58,7 @@ def run_optimizer(state: OpsState, *, analysis: RoutingAnalysis | None = None, e
     pen = analysis.penalties(emergency_exam_id) if (analysis and emergency_exam_id) else None
     sol = optimize(state.jobs, state.machines, state.now.minute, quantile=q, weights=weights,
                    time_limit=s.optimizer_time_limit_s, workers=s.optimizer_workers, window=s.optimizer_window,
-                   emergency_penalty=pen)
+                   emergency_penalty=pen, deterministic=s.optimizer_deterministic)
     errors = validate_solution(state.jobs, state.machines, sol, state.now.minute, quantile=q)
     if errors:
         fb = greedy_schedule(state.jobs, state.machines, state.now.minute, quantile=q)

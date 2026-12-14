@@ -61,14 +61,16 @@ def _up(v: float) -> int:
 
 
 def _add_integer_hint(model: cp_model.CpModel, placements: list, jobs: list[Job], machines: dict[str, MachineState],
-                      now: float, starts: dict, x: dict, dur: dict, circuit_lits: dict) -> None:
+                      now: float, starts: dict, x: dict, dur: dict, circuit_lits: dict) -> dict[int, tuple[str, int]]:
     """Hint the greedy schedule re-timed on the model's integer grid.
 
     Rounding each start, duration and changeover up independently can make consecutive greedy jobs overlap by a
     grid step, and CP-SAT then discards the whole hint. Re-sequencing on the grid (and hinting the circuit arcs)
     gives a complete, feasible hint, so the solver never returns worse than the greedy schedule.
+    Returns the hinted (machine, integer start) per exam.
     """
     jobmap = {j.exam_id: j for j in jobs}
+    hinted: dict[int, tuple[str, int]] = {}
     for m, ms in machines.items():
         seq = sorted((p for p in placements if p.machine_id == m and (p.exam_id, m) in x), key=lambda p: p.start)
         avail = _up(max(now, ms.available_at))
@@ -87,6 +89,7 @@ def _add_integer_hint(model: cp_model.CpModel, placements: list, jobs: list[Job]
                 if hi_d > lo_d and st < hi_d and st + d > lo_d:
                     st = hi_d
             model.AddHint(starts[j.exam_id], st)
+            hinted[j.exam_id] = (m, st)
             for mm in machines:
                 if (j.exam_id, mm) in x:
                     model.AddHint(x[j.exam_id, mm], 1 if mm == m else 0)
@@ -103,12 +106,14 @@ def _add_integer_hint(model: cp_model.CpModel, placements: list, jobs: list[Job]
         consecutive = set(zip(placed, placed[1:]))
         for pair, lit in lits["arc"].items():
             model.AddHint(lit, 1 if pair in consecutive else 0)
+    return hinted
 
 
 def optimize(jobs: list[Job], machines: dict[str, MachineState], now: float, *, quantile: str = "p80",
              weights: Weights | None = None, time_limit: float = 4.0, workers: int = 8, window: int = 30,
              op_end: float = C.OPERATING_END_MIN, tie_tolerance: float = 1.0,
-             emergency_penalty: dict[tuple[int, str], float] | None = None, seed: int = 0) -> Solution:
+             emergency_penalty: dict[tuple[int, str], float] | None = None, seed: int = 0,
+             deterministic: bool = False) -> Solution:
     w = weights or Weights()
     t0 = time.perf_counter()
     ordered = default_order(jobs)
@@ -212,13 +217,20 @@ def optimize(jobs: list[Job], machines: dict[str, MachineState], now: float, *, 
     door_const = sum(_up(e.door_at if e.door_at is not None else e.release) for e in em_in_model)
 
     hint = greedy_schedule(feasible_jobs, machines, now, quantile=quantile)
-    _add_integer_hint(model, hint.placements, feasible_jobs, machines, now, starts, x, dur, circuit_lits)
+    hinted = _add_integer_hint(model, hint.placements, feasible_jobs, machines, now, starts, x, dur, circuit_lits)
 
     def make_solver(limit: float) -> cp_model.CpSolver:
         solver = cp_model.CpSolver()
-        solver.parameters.max_time_in_seconds = max(0.2, limit)
         solver.parameters.num_search_workers = max(1, workers)
         solver.parameters.random_seed = seed
+        if deterministic:
+            # Bound the search by work done, not by wall-clock time, and interleave the workers in one thread, so
+            # the same input gives the same plan under any CPU load (the wall-clock limit is only a safety net).
+            solver.parameters.max_deterministic_time = max(0.2, limit)
+            solver.parameters.interleave_search = True
+            solver.parameters.max_time_in_seconds = max(30.0, 20 * limit)
+        else:
+            solver.parameters.max_time_in_seconds = max(0.2, limit)
         return solver
 
     stage1_status = None
@@ -243,6 +255,14 @@ def optimize(jobs: list[Job], machines: dict[str, MachineState], now: float, *, 
                 for group in ("first", "last", "arc"):
                     for lit in lits[group].values():
                         model.AddHint(lit, s1.Value(lit))
+
+    if em_in_model and door_opt is None and all(e.exam_id in hinted for e in em_in_model):
+        # Stage 1 found nothing in its budget (e.g. CPU load). Without a bound, stage 2 — which does not weigh
+        # door-to-CT — could push emergencies back. The greedy hint is feasible, so its door-to-CT total is a
+        # safe bound: emergencies are never placed later in total than the greedy schedule would place them.
+        hint_door = sum(hinted[e.exam_id][1] + _up(e.durations[hinted[e.exam_id][0]].pre_scan) for e in em_in_model)
+        model.Add(sum(door_terms) <= hint_door)
+        notes.append("stage 1 found no solution in its time budget; emergency door-to-CT bounded by the greedy plan")
 
     # Stage 2: weighted secondary objectives -----------------------------------------------------
     terms = []

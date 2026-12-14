@@ -131,7 +131,7 @@ def run_live_shadow(*, strategy: str, user: User | None, read_db: Session, write
         sol = greedy_schedule(state.jobs, state.machines, now.minute)
     else:
         sol = optimize(state.jobs, state.machines, now.minute, weights=w, time_limit=s.optimizer_time_limit_s,
-                       workers=s.optimizer_workers, window=s.optimizer_window)
+                       workers=s.optimizer_workers, window=s.optimizer_window, deterministic=s.optimizer_deterministic)
     errors = validate_solution(state.jobs, state.machines, sol, now.minute)
     queue = read_db.scalars(select(QueueEntry).where(QueueEntry.status == "waiting")).all()
     op_queues: dict[str, list[int]] = {m: [] for m in state.machines}

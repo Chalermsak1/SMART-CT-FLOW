@@ -158,6 +158,12 @@ def reset_day(db: Session, *, scenario: str = "normal", seed: int | None = None,
     day = day or today_local()
     seed_reference(db)
     wipe_operational(db)
+    # A reset day is a pure function of (scenario, seed, size, start): drop calibration learned from the previous
+    # (now wiped) history; the engine refits it from this day's completions as they happen.
+    from app.ai.duration import registry
+
+    registry.set_calibration({}, {})
+    engine.reset_learning()
     st = db.get(SimState, 1)
     if st is None:
         st = SimState(id=1, service_day=day, sim_minute=SEED_START_MIN)

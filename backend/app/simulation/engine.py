@@ -80,6 +80,10 @@ class Engine:
         self.last_error: str | None = None
         self._calibrated_at = 0
 
+    def reset_learning(self) -> None:
+        """Forget continuous-learning progress (a scenario reset starts a new synthetic history)."""
+        self._calibrated_at = 0
+
     # ------------------------------------------------------------------ simulation core ----
     def advance(self, db: Session, minutes: float, *, step: float = 0.25, notify_live: bool = True) -> None:
         st = db.get(SimState, 1)

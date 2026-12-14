@@ -44,6 +44,22 @@ def test_case_scenarios_produce_expected_case(engine, api, db, scenario, case):
     assert live[0].analysis["agrees_with_analysis"]
 
 
+def test_scenario_reset_is_reproducible_whatever_ran_before(engine, api, db):
+    """A reset scenario is a pure function of (scenario, seed, size, start): learning state left by earlier
+    activity in the process (duration calibration, recalibration counter) must not change the seeded day."""
+    def seeded_day():
+        db.expire_all()
+        return db.execute(select(ScanSession.exam_id, ScanSession.machine_id, ScanSession.status, ScanSession.room_in_at)
+                          .order_by(ScanSession.exam_id)).all()
+
+    seed("emergency_case2", start=600)
+    first = seeded_day()
+    seed("multi_emergency", start=600)
+    _advance(api, 45)  # completions → the engine refits calibration from this other day
+    seed("emergency_case2", start=600)
+    assert seeded_day() == first
+
+
 def test_multi_emergency_each_requires_approval(engine, api, db):
     seed("multi_emergency", start=600)
     _advance(api, 8)

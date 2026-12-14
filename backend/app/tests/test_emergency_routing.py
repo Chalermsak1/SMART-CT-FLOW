@@ -160,3 +160,66 @@ def test_emergency_proposal_invalidated_by_another_approval_is_reproposed(day, a
     assert ok2.status_code == 200, ok2.text
     b3 = api("radtech", "GET", f"emergencies/{b['id']}").json()
     assert b3["status"] == "approved" and b3["exam_status"] != "pending_approval"
+
+
+def test_deterministic_solver_mode_returns_the_same_schedule_every_time():
+    """Live solving stops on a wall-clock budget, so under CPU load it may return a different (equally valid)
+    plan. Deterministic mode (tests, scenario seeding, the scenario runner) bounds work instead of time."""
+    import random
+
+    rnd = random.Random(5)
+    jobs = [job_for(e, NOW + rnd.uniform(0, 60)) for e in generate_cohort(24, 105)]
+    ms = machines(NOW, ct1_free_in=4, ct2_free_in=9)
+    plans = []
+    for _ in range(3):
+        sol = optimize(jobs, ms, NOW, time_limit=0.5, workers=8, window=24, deterministic=True)
+        assert not validate_solution(jobs, ms, sol, NOW)
+        plans.append(sorted((p.exam_id, p.machine_id, p.start) for p in sol.placements))
+    assert plans[0] == plans[1] == plans[2]
+
+
+def test_emergencies_keep_priority_when_the_first_solver_stage_times_out(monkeypatch):
+    """Stage 1 (emergency door-to-CT) can run out of time under CPU load without any solution. Stage 2 must
+    still never put emergencies later than the greedy warm start (which is always feasible)."""
+    import random
+
+    from ortools.sat.python import cp_model
+
+    from app.scheduler import cpsat
+    from app.scheduler.heuristic import greedy_schedule
+
+    class StarvedFirstStage(cp_model.CpSolver):
+        calls = 0
+
+        def solve(self, model, *a, **k):  # noqa: ANN001, ANN002, ANN003
+            StarvedFirstStage.calls += 1
+            if StarvedFirstStage.calls % 2 == 1:  # stage 1 of each optimize() call: no time to find anything
+                self.parameters.max_time_in_seconds = 1e-6
+                self.parameters.max_deterministic_time = 1e-6
+            return super().solve(model, *a, **k)
+
+        Solve = solve
+
+    monkeypatch.setattr(cpsat.cp_model, "CpSolver", StarvedFirstStage)
+    for k in range(8):
+        rnd = random.Random(k)
+        jobs = [job_for(e, NOW + rnd.uniform(0, 60)) for e in generate_cohort(rnd.randint(18, 26), 100 + k)]
+        ems = []
+        for i, em in enumerate(generate_emergencies(rnd.randint(2, 4), 200 + k)):
+            em.patient.mobility, em.patient.category = "stretcher", "ER"
+            j = job_for(em, NOW, emergency=True, door=NOW - rnd.uniform(0, 20))
+            j.exam_id, j.release_by_machine = 90000 + i, {m: NOW for m in j.durations}
+            ems.append(j)
+        jobs += ems
+        ms = machines(NOW, ct1_free_in=rnd.uniform(1, 15), ct2_free_in=rnd.uniform(1, 15))
+        StarvedFirstStage.calls = 0
+        sol = optimize(jobs, ms, NOW, time_limit=1.0, workers=4, window=24, deterministic=True)
+        assert StarvedFirstStage.calls >= 1
+        assert not validate_solution(jobs, ms, sol, NOW)
+        greedy = greedy_schedule(jobs, ms, NOW, quantile="p80")
+
+        def total(s):
+            pl = s.by_exam()
+            return sum(pl[j.exam_id].scan_start - j.door_at for j in ems)
+
+        assert total(sol) <= total(greedy) + 1.0 * len(ems) + 0.5, (k, sol.status, total(sol), total(greedy))
