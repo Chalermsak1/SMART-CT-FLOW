@@ -4,6 +4,8 @@
 * Messages are only published after the DB transaction commits (see ``services.events``).
 * Optional Redis pub/sub fan-out for multi-process deployments; falls back to
   in-process delivery when Redis is not configured or unreachable.
+* With Redis, each process also publishes its client count (a key that expires), so the process running the
+  simulation engine knows when clients connected to *other* processes need live snapshots.
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ import contextlib
 import json
 import logging
 import threading
+import uuid
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
@@ -21,6 +24,7 @@ from fastapi import WebSocket
 
 log = logging.getLogger("smartct.ws")
 CHANNEL = "smartct:operations"
+PRESENCE_PREFIX = "smartct:ws:clients:"
 
 
 @dataclass(eq=False)
@@ -45,7 +49,13 @@ class Hub:
     subscriber is down, messages are delivered in-process instead of being dropped, and the subscriber reconnects
     with back-off."""
 
-    def __init__(self) -> None:
+    def __init__(self, presence_every: float = 2.0, presence_ttl: float = 10.0) -> None:
+        self.instance_id = uuid.uuid4().hex[:12]
+        self.presence_every = presence_every
+        self.presence_ttl = presence_ttl
+        self.remote_clients = 0  # clients connected to other processes (via Redis presence keys)
+        self.remote_audiences: dict[str, int] = {}
+        self._presence_task: asyncio.Task | None = None
         self.loop: asyncio.AbstractEventLoop | None = None
         self.connections: set[Connection] = set()
         self._lock = threading.Lock()
@@ -71,6 +81,7 @@ class Hub:
                 await asyncio.wait_for(client.ping(), timeout=2)
                 self.redis = client
                 self._redis_task = asyncio.create_task(self._redis_listener())
+                self._presence_task = asyncio.create_task(self._presence())
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(self._subscribed.wait(), timeout=2)
                 log.info("WebSocket fan-out via Redis %s", redis_url)
@@ -80,13 +91,16 @@ class Hub:
         self._pump_task = asyncio.create_task(self._pump())
 
     async def stop(self) -> None:
-        for task in (self._pump_task, self._redis_task):
+        for task in (self._pump_task, self._redis_task, self._presence_task):
             if task:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await task
-        self._pump_task = self._redis_task = None
+        self._pump_task = self._redis_task = self._presence_task = None
+        self.remote_clients, self.remote_audiences = 0, {}
         if self.redis is not None:
+            with contextlib.suppress(Exception):
+                await self.redis.delete(PRESENCE_PREFIX + self.instance_id)  # withdraw our clients at once
             with contextlib.suppress(Exception):
                 await self.redis.aclose()
             self.redis = None
@@ -124,6 +138,37 @@ class Hub:
             await asyncio.sleep(delay)
             delay = min(15.0, delay * 2)
 
+    async def _presence(self) -> None:
+        """Publish this process's client and per-audience counts and total the other processes' (the keys expire
+        if a process dies)."""
+        own = PRESENCE_PREFIX + self.instance_id
+        while True:
+            try:
+                with self._lock:
+                    mine: dict[str, int] = {"_total": len(self.connections)}
+                    for c in self.connections:
+                        for a in c.audiences:
+                            mine[a] = mine.get(a, 0) + 1
+                await self.redis.set(own, json.dumps(mine), px=int(self.presence_ttl * 1000))
+                keys = [k async for k in self.redis.scan_iter(match=PRESENCE_PREFIX + "*", count=100) if k != own]
+                total, audiences = 0, {}
+                for raw in (await self.redis.mget(keys) if keys else []):
+                    try:
+                        other = json.loads(raw) if raw else {}
+                    except ValueError:
+                        continue
+                    total += int(other.get("_total", 0))
+                    for a, n in other.items():
+                        if a != "_total":
+                            audiences[a] = audiences.get(a, 0) + int(n)
+                self.remote_clients, self.remote_audiences = total, audiences
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - without Redis no other process can reach its clients anyway
+                self.remote_clients, self.remote_audiences = 0, {}
+                log.debug("presence update failed: %s", exc)
+            await asyncio.sleep(self.presence_every)
+
     async def _pump(self) -> None:
         assert self._queue is not None
         while True:
@@ -156,13 +201,20 @@ class Hub:
             self.connections.discard(conn)
 
     def audience_count(self, audience: str) -> int:
+        """Connected clients of this audience in this process and (via Redis) in the others."""
         with self._lock:
-            return sum(1 for c in self.connections if audience in c.audiences)
+            local = sum(1 for c in self.connections if audience in c.audiences)
+        return local + (self.remote_audiences.get(audience, 0) if self.redis_live else 0)
 
     @property
     def connection_count(self) -> int:
         with self._lock:
             return len(self.connections)
+
+    @property
+    def has_listeners(self) -> bool:
+        """Any WebSocket client in this process or (via Redis) in another one."""
+        return self.connection_count > 0 or (self.redis_live and self.remote_clients > 0)
 
     # publishing ----------------------------------------------------------------------------
     def publish(self, msg: dict[str, Any]) -> None:

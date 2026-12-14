@@ -480,7 +480,7 @@ class Engine:
                 if st.running and st.sim_minute >= DAY_END_MIN:
                     self.end_day(db, st)
                 dispatch_pending(db)
-                if hub.connection_count and (st.running or self.ticks % 5 == 0):
+                if hub.has_listeners and (st.running or self.ticks % 5 == 0):  # clients in any process
                     emit(db, {"type": "snapshot", "data": snapshot(db, SimNow(st.service_day, st.sim_minute),
                                                                    project=False, clinical=False)})
                 db.commit()

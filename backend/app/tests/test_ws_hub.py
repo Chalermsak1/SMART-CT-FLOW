@@ -100,3 +100,58 @@ def test_redis_publish_failure_falls_back_to_local_delivery():
             await hub.stop()
 
     asyncio.run(run())
+
+
+def test_in_process_hub_has_listeners_only_with_local_connections():
+    async def run() -> None:
+        hub = Hub()
+        await hub.start(None)
+        try:
+            assert not hub.has_listeners
+            conn = Connection(ws=FakeWS(), user_id=1, role="radtech", audiences={"staff"})
+            hub.add(conn)
+            assert hub.has_listeners
+            hub.remove(conn)
+            assert not hub.has_listeners
+        finally:
+            await hub.stop()
+
+    asyncio.run(run())
+
+
+async def _until(cond, timeout: float = 3.0) -> bool:  # noqa: ANN001
+    for _ in range(int(timeout / 0.05)):
+        if cond():
+            return True
+        await asyncio.sleep(0.05)
+    return cond()
+
+
+@pytest.mark.skipif(not REDIS_URL, reason="set SMARTCT_TEST_REDIS_URL to a disposable Redis")
+def test_listeners_on_another_process_are_visible_through_redis():
+    """The engine runs in one process; clients may all be connected to another. The engine's process must see
+    them, or it stops pushing live snapshots (found by scripts/load_test.py with two API processes)."""
+    async def run() -> None:
+        engine_proc, other_proc = Hub(presence_every=0.1), Hub(presence_every=0.1)
+        await engine_proc.start(REDIS_URL)
+        await other_proc.start(REDIS_URL)
+        try:
+            assert await _until(lambda: not engine_proc.has_listeners)
+            conn = Connection(ws=FakeWS(), user_id=1, role="radtech", audiences={"staff"})
+            other_proc.add(conn)
+            assert await _until(lambda: engine_proc.has_listeners), "remote clients not seen"
+            # notifications are only marked delivered when their audience is connected somewhere
+            assert await _until(lambda: engine_proc.audience_count("staff") == 1)
+            assert engine_proc.audience_count("opd") == 0
+            other_proc.remove(conn)
+            assert await _until(lambda: not engine_proc.has_listeners), "stale remote clients"
+            other_proc.add(conn)
+            assert await _until(lambda: engine_proc.has_listeners)
+        finally:
+            await other_proc.stop()  # a stopped process withdraws its clients at once
+        try:
+            assert await _until(lambda: not engine_proc.has_listeners, timeout=1.0)
+        finally:
+            await engine_proc.stop()
+
+    asyncio.run(run())
