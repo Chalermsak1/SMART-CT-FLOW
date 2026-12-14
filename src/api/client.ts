@@ -126,6 +126,9 @@ export const api = {
   rejectEmergency: (id: number, reason: string) => request<EmergencyCaseResponse>(v1(`/emergencies/${id}/reject`), { method: 'POST', body: { reason } }),
 
   plan: (id: number) => request<PlanSummary & { assignments: unknown[] }>(v1(`/scheduler/plans/${id}`)),
+  plans: (limit = 20) => request<Page<PlanSummary>>(v1(`/scheduler/plans?limit=${limit}`)),
+  rollbackPlan: (id: number, expected_active_version: number, reason: string, key: string) =>
+    request<PlanSummary>(v1(`/scheduler/plans/${id}/rollback`), { method: 'POST', body: { expected_active_version, reason }, idempotencyKey: key, timeoutMs: 45_000 }),
   approvePlan: (id: number, expected_active_version: number, key: string, comment?: string) =>
     request<PlanSummary>(v1(`/scheduler/plans/${id}/approve`), { method: 'POST', body: { expected_active_version, comment }, idempotencyKey: key }),
   rejectPlan: (id: number, reason: string) => request<PlanSummary>(v1(`/scheduler/plans/${id}/reject`), { method: 'POST', body: { reason } }),

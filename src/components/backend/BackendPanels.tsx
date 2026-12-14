@@ -1,4 +1,4 @@
-import { Ambulance, CircleCheck, ClipboardList, Droplet, FlaskConical, Gauge, Hospital, Hourglass, Loader, Magnet, Navigation, ShieldCheck, Siren, Syringe, TrafficCone, TriangleAlert } from 'lucide-react';
+import { Ambulance, ChevronDown, CircleCheck, ClipboardList, Droplet, FlaskConical, Gauge, History, Hospital, Hourglass, Loader, Magnet, Navigation, ShieldCheck, Siren, Syringe, TrafficCone, TriangleAlert } from 'lucide-react';
 import { useState } from 'react';
 import { ApiError, api, newIdempotencyKey } from '../../api/client';
 import type { EmergencySnapshot, ExamBrief, Kpis, PendingPlan, PlanChanges, Snapshot, TransferSnapshot } from '../../api/types';
@@ -9,6 +9,7 @@ import { CLASS_TONE, clock, cn, countdown, fixed, pct } from '../../lib/format';
 import { KpiShell } from '../dashboard/KpiCards';
 import { Badge, Button, Card, CardHeader, Progress } from '../layout/primitives';
 import type { Tone } from '../layout/primitives';
+import { VersionHistory } from './VersionHistory';
 
 const errText = (e: unknown) => (e instanceof ApiError ? e.message : 'Unexpected error');
 
@@ -175,6 +176,7 @@ export function ApprovalsPanel({ snap }: { snap: Snapshot }) {
   const be = useBackend();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
   const pending = snap.schedule.pending;
   const ems = snap.emergencies.filter((e) => e.status !== 'rejected').slice(-5).reverse();
   const reoptimize = async () => {
@@ -211,6 +213,21 @@ export function ApprovalsPanel({ snap }: { snap: Snapshot }) {
           <PlanRow key={p.id} p={p} snap={snap} />
         ))}
       </ul>
+      <button
+        type="button"
+        onClick={() => setShowHistory((v) => !v)}
+        aria-expanded={showHistory}
+        className="mt-3 inline-flex items-center gap-1.5 self-start rounded-lg px-1.5 py-1 text-[12.5px] font-semibold text-ink-2 hover:bg-black/[0.04]"
+      >
+        <History className="h-3.5 w-3.5" aria-hidden />
+        Version history{be.can('scheduler:approve') ? ' & rollback' : ''}
+        <ChevronDown className={cn('h-3.5 w-3.5 transition-transform', showHistory && 'rotate-180')} aria-hidden />
+      </button>
+      {showHistory && (
+        <div className="mt-1.5">
+          <VersionHistory activeVersion={snap.schedule.active_version} />
+        </div>
+      )}
       <div className="mt-4 eyebrow">Emergencies today</div>
       <ul className="mt-2 space-y-1">
         {ems.length === 0 && <li className="text-[12px] text-muted">None registered.</li>}
