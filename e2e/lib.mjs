@@ -8,9 +8,10 @@ export const BASE = process.env.E2E_BASE ?? 'http://localhost:5173/';
 export const OUT = process.env.E2E_OUT ?? new URL('./.out/', import.meta.url).pathname;
 mkdirSync(OUT, { recursive: true });
 
-export async function startBrowser() {
+/** `pageOptions` are passed to newPage (e.g. bypassCSP for a test tool that injects a script). */
+export async function startBrowser(pageOptions = {}) {
   const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, ...pageOptions });
   const errors = [];
   page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
   page.on('console', (m) => {

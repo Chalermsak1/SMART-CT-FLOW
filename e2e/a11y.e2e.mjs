@@ -10,11 +10,17 @@ import { BASE, OUT, finish, info, ok, startBrowser, step } from './lib.mjs';
 const PW = process.env.DEMO_PW ?? 'SmartCT-demo-2026';
 const AXE = createRequire(import.meta.url).resolve('axe-core/axe.min.js');
 const TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
-const { browser, page, errors } = await startBrowser();
+// The UI's Content-Security-Policy (nginx) rightly refuses injected scripts, axe included: bypass it for this
+// audit only. e2e:backend runs with the policy enforced.
+const { browser, page, errors } = await startBrowser({ bypassCSP: true });
 
 /** Run axe on the page (or one element) and report every violation with its rule, impact and first targets. */
 async function audit(name, selector) {
   if (!(await page.evaluate(() => 'axe' in window))) await page.addScriptTag({ path: AXE });
+  // Measure settled colours: wait for running CSS transitions/animations (not infinite ones like pulse dots).
+  await page.evaluate(() =>
+    Promise.all(document.getAnimations().filter((a) => a.effect?.getTiming().iterations !== Infinity).map((a) => a.finished.catch(() => {}))),
+  );
   const res = await page.evaluate(
     async ({ selector, tags }) => {
       const r = await window.axe.run(selector ? document.querySelector(selector) : document, { runOnly: { type: 'tag', values: tags }, resultTypes: ['violations'] });
@@ -37,11 +43,9 @@ async function audit(name, selector) {
   ok(res.length === 0, `${name}: ${res.length ? res.map((v) => `${v.id} (${v.impact}, ${v.n})`).join(', ') : 'no axe violations'}`);
   for (const v of res) {
     info(`${v.id} — ${v.help}`);
-    if (v.pairs.length) for (const p of v.pairs) info(`   ${p}`);
-    else {
-      for (const t of v.targets) info(`   ${t}`);
-      if (v.summary) info(`   ${v.summary}`);
-    }
+    for (const p of v.pairs) info(`   ${p}`);
+    for (const t of v.targets) info(`   at ${t}`);
+    if (!v.pairs.length && v.summary) info(`   ${v.summary}`);
   }
 }
 
