@@ -1,0 +1,104 @@
+"""Application settings — all secrets and environment-specific values come from env vars.
+
+Prefix: ``SMARTCT_`` (e.g. ``SMARTCT_DATABASE_URL``). See ``.env.example``.
+"""
+
+from __future__ import annotations
+
+import os
+import secrets
+import warnings
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import Field, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+DEFAULT_DEMO_PASSWORD = "SmartCT-demo-2026"  # published in README; refused in production
+
+
+def _load_or_create_secret(path: Path, *, create: bool) -> str:
+    """Read a secret file; if missing and `create`, write a new random secret readable only by this user."""
+    try:
+        return path.read_text().strip()
+    except FileNotFoundError:
+        if not create:
+            return ""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:  # another process won the race
+        return path.read_text().strip()
+    with os.fdopen(fd, "w") as fh:
+        fh.write(secrets.token_urlsafe(48))
+    return path.read_text().strip()
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="SMARTCT_", env_file=".env", extra="ignore")
+
+    app_name: str = "Smart CT Flow API"
+    environment: str = Field(default="development", pattern="^(development|test|production)$")
+
+    # Persistence ---------------------------------------------------------------
+    database_url: str = "sqlite:///./smartct.db"
+    redis_url: str | None = None  # optional fan-out for multi-worker WebSocket
+
+    # Security ------------------------------------------------------------------
+    jwt_secret: str = ""
+    # Optional file holding the secret (e.g. on a Docker volume). Outside production it is generated once and
+    # reused, so restarts do not sign everyone out; in production it must already exist (or set jwt_secret).
+    jwt_secret_file: str | None = None
+    jwt_algorithm: str = "HS256"
+    access_token_minutes: int = 480
+    cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:4173"]
+    ws_require_auth: bool = True
+    demo_password: str = DEFAULT_DEMO_PASSWORD  # used only by the synthetic seed
+
+    # Hospital operations ---------------------------------------------------------
+    hospital_tz: str = "Asia/Bangkok"
+    daily_patients: int = 95
+    operating_start_min: int = 8 * 60  # 08:00 hospital time
+    operating_hours: int = 12  # 08:00–20:00
+    cohort_seed: int = 9520
+
+    # Live simulation clock ---------------------------------------------------------
+    seed_on_startup: bool = True
+    sim_autostart: bool = True
+    sim_speed: float = 10.0  # simulated seconds per real second
+    sim_tick_seconds: float = 1.0
+    sim_start_min: int = 13 * 60 + 30  # fast-forward the demo day to 13:30 on seed
+
+    # Optimisation / AI ---------------------------------------------------------------
+    optimizer_time_limit_s: float = 2.5
+    optimizer_workers: int = 8
+    optimizer_window: int = 24
+    planning_quantile: str = Field(default="p80", pattern="^(p50|p80|p90)$")
+    model_dir: str = "ml_models"
+
+    @model_validator(mode="after")
+    def _secrets(self) -> "Settings":
+        if not self.jwt_secret and self.jwt_secret_file:
+            self.jwt_secret = _load_or_create_secret(Path(self.jwt_secret_file), create=self.environment != "production")
+        if not self.jwt_secret:
+            if self.environment == "production":
+                raise ValueError("SMARTCT_JWT_SECRET must be set in production")
+            # Development / test: ephemeral secret (tokens invalidate on restart).
+            self.jwt_secret = secrets.token_urlsafe(48)
+            if self.environment == "development":
+                warnings.warn("SMARTCT_JWT_SECRET not set — using an ephemeral development secret", stacklevel=2)
+        if len(self.jwt_secret) < 32:
+            raise ValueError("SMARTCT_JWT_SECRET must be at least 32 characters")
+        if self.environment == "production" and self.demo_password == DEFAULT_DEMO_PASSWORD:
+            raise ValueError("SMARTCT_DEMO_PASSWORD must be changed from the published default in production")
+        return self
+
+    @property
+    def operating_end_min(self) -> int:
+        return self.operating_start_min + self.operating_hours * 60
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

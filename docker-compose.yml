@@ -1,0 +1,63 @@
+# Smart CT Flow — full stack: PostgreSQL + Redis + FastAPI backend + nginx-served React frontend.
+#   docker compose up --build      →  http://localhost:8080 (UI)   http://localhost:8000/docs (API)
+#   ports taken? SMARTCT_UI_PORT=18080 SMARTCT_API_PORT=18000 docker compose up --build
+# Synthetic, pseudonymised demo data only. Set SMARTCT_JWT_SECRET (and SMARTCT_ENVIRONMENT=production)
+# in a .env file next to this compose file for any shared deployment.
+name: smart-ct-flow
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: smartct
+      POSTGRES_USER: smartct
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-smartct-local-only}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U smartct -d smartct"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  backend:
+    build: ./backend
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    environment:
+      SMARTCT_ENVIRONMENT: ${SMARTCT_ENVIRONMENT:-development}
+      SMARTCT_JWT_SECRET: ${SMARTCT_JWT_SECRET:-}
+      # used only when SMARTCT_JWT_SECRET is empty: generated once (non-production) and kept across restarts
+      SMARTCT_JWT_SECRET_FILE: /srv/state/jwt-secret
+      SMARTCT_DATABASE_URL: postgresql+psycopg://smartct:${POSTGRES_PASSWORD:-smartct-local-only}@db:5432/smartct
+      SMARTCT_REDIS_URL: redis://redis:6379/0
+      SMARTCT_CORS_ORIGINS: '["http://localhost:${SMARTCT_UI_PORT:-8080}","http://localhost:5173"]'
+      SMARTCT_DEMO_PASSWORD: ${SMARTCT_DEMO_PASSWORD:-SmartCT-demo-2026}
+      SMARTCT_SIM_SPEED: ${SMARTCT_SIM_SPEED:-10}
+      SMARTCT_MODEL_DIR: /srv/ml_models
+    volumes:
+      - models:/srv/ml_models
+      - state:/srv/state
+    ports:
+      - "${SMARTCT_API_PORT:-8000}:8000"
+
+  frontend:
+    build: .
+    depends_on:
+      backend: { condition: service_healthy }
+    ports:
+      - "${SMARTCT_UI_PORT:-8080}:80"
+
+volumes:
+  pgdata:
+  models:
+  state:

@@ -1,0 +1,158 @@
+// HTTP client for the Smart CT Flow backend. Uses relative URLs (Vite dev proxy / nginx in Docker);
+// override with VITE_API_BASE (e.g. http://localhost:8000) when serving the UI elsewhere.
+import type {
+  AuthUser,
+  DurationPrediction,
+  EmergencyCaseResponse,
+  EtaPrediction,
+  ForecastResponse,
+  LoginResponse,
+  NotificationItem,
+  Page,
+  PlanSummary,
+  ProcessMiningResponse,
+  SimulateResponse,
+  SimulationState,
+  Snapshot,
+  WhatIfResponse,
+} from './types';
+
+export const API_BASE: string = (import.meta.env.VITE_API_BASE as string | undefined)?.replace(/\/$/, '') ?? '';
+const TOKEN_KEY = 'smartct.token';
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly details: Record<string, unknown>;
+  constructor(status: number, code: string, message: string, details: Record<string, unknown> = {}) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+let token: string | null = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(TOKEN_KEY) : null;
+let onUnauthorized: (() => void) | null = null;
+
+export const auth = {
+  get token() {
+    return token;
+  },
+  set(t: string | null) {
+    token = t;
+    if (t) sessionStorage.setItem(TOKEN_KEY, t);
+    else sessionStorage.removeItem(TOKEN_KEY);
+  },
+  onUnauthorized(fn: (() => void) | null) {
+    onUnauthorized = fn;
+  },
+};
+
+interface RequestOptions {
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  body?: unknown;
+  idempotencyKey?: string;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+export async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
+  const ctrl = new AbortController();
+  const timer = window.setTimeout(() => ctrl.abort(new DOMException('Request timed out', 'TimeoutError')), opts.timeoutMs ?? 20_000);
+  opts.signal?.addEventListener('abort', () => ctrl.abort(opts.signal?.reason));
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (opts.idempotencyKey) headers['Idempotency-Key'] = opts.idempotencyKey;
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      method: opts.method ?? 'GET',
+      headers,
+      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      signal: ctrl.signal,
+    });
+  } catch (e) {
+    const timedOut = e instanceof DOMException && (e.name === 'TimeoutError' || e.name === 'AbortError');
+    throw new ApiError(0, timedOut ? 'timeout' : 'network_error', timedOut ? 'The server did not respond in time.' : 'Cannot reach the Smart CT Flow server.');
+  } finally {
+    window.clearTimeout(timer);
+  }
+  const text = await res.text();
+  const data = text ? safeJson(text) : null;
+  if (!res.ok) {
+    const err = (data as { error?: { code?: string; message?: string; details?: Record<string, unknown> } } | null)?.error;
+    if (res.status === 401 && path !== '/api/v1/auth/login') onUnauthorized?.();
+    throw new ApiError(res.status, err?.code ?? `http_${res.status}`, err?.message ?? res.statusText ?? 'Request failed', err?.details ?? {});
+  }
+  return data as T;
+}
+
+function safeJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return { error: { code: 'invalid_response', message: text.slice(0, 200) } };
+  }
+}
+
+export const newIdempotencyKey = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
+
+const v1 = (p: string) => `/api/v1${p}`;
+
+export const api = {
+  health: () => request<{ status: string; database: string; redis: boolean; sim_clock: number | null; disclaimer: string }>('/health', { timeoutMs: 4000 }),
+  login: (username: string, password: string) => request<LoginResponse>(v1('/auth/login'), { method: 'POST', body: { username, password } }),
+  me: () => request<AuthUser>(v1('/auth/me')),
+
+  snapshot: () => request<Snapshot>(v1('/queue/snapshot')),
+  simulationState: () => request<SimulationState>(v1('/simulation/state')),
+  simStart: () => request<SimulationState>(v1('/simulation/start'), { method: 'POST' }),
+  simPause: () => request<SimulationState>(v1('/simulation/pause'), { method: 'POST' }),
+  simSpeed: (speed: number) => request<SimulationState>(v1('/simulation/speed'), { method: 'PUT', body: { speed } }),
+  simAdvance: (minutes: number) => request<SimulationState>(v1('/simulation/advance'), { method: 'POST', body: { minutes }, timeoutMs: 60_000 }),
+  simReset: (scenario: string, running = true) =>
+    request<{ scenario: string; description: string; patients: number }>(v1('/simulation/reset'), { method: 'POST', body: { scenario, running }, timeoutMs: 120_000 }),
+  scenarios: () => request<Record<string, { description: string; patients: number }>>(v1('/simulation/scenarios')),
+
+  emergencyWhatIf: (emergency_type: string) => request<WhatIfResponse>(v1('/emergencies/what-if'), { method: 'POST', body: { emergency_type }, timeoutMs: 45_000 }),
+  createEmergency: (emergency_type: string, force_machine: string | null, key: string) =>
+    request<EmergencyCaseResponse>(v1('/emergencies'), { method: 'POST', body: { emergency_type, force_machine }, idempotencyKey: key, timeoutMs: 45_000 }),
+  approveEmergency: (id: number, expected_active_version: number, key: string, comment?: string) =>
+    request<EmergencyCaseResponse>(v1(`/emergencies/${id}/approve`), { method: 'POST', body: { expected_active_version, comment }, idempotencyKey: key }),
+  previewEmergency: (id: number, force_machine: string | null = null) =>
+    request<EmergencyCaseResponse>(v1(`/emergencies/${id}/preview`), { method: 'POST', body: { force_machine }, timeoutMs: 45_000 }),
+  rejectEmergency: (id: number, reason: string) => request<EmergencyCaseResponse>(v1(`/emergencies/${id}/reject`), { method: 'POST', body: { reason } }),
+
+  plan: (id: number) => request<PlanSummary & { assignments: unknown[] }>(v1(`/scheduler/plans/${id}`)),
+  approvePlan: (id: number, expected_active_version: number, key: string, comment?: string) =>
+    request<PlanSummary>(v1(`/scheduler/plans/${id}/approve`), { method: 'POST', body: { expected_active_version, comment }, idempotencyKey: key }),
+  rejectPlan: (id: number, reason: string) => request<PlanSummary>(v1(`/scheduler/plans/${id}/reject`), { method: 'POST', body: { reason } }),
+  optimize: (reason: string) => request<PlanSummary>(v1('/scheduler/optimize'), { method: 'POST', body: { reason }, timeoutMs: 45_000 }),
+
+  acceptTransfer: (id: number) => request<unknown>(v1(`/transfers/${id}/accept`), { method: 'POST', timeoutMs: 45_000 }),
+  departTransfer: (id: number) => request<unknown>(v1(`/transfers/${id}/depart`), { method: 'POST' }),
+  reportTraffic: (id: number, delay_min: number) => request<unknown>(v1(`/transfers/${id}/traffic`), { method: 'POST', body: { delay_min } }),
+  transferEta: (id: number) => request<EtaPrediction & { transfer_id: number }>(v1(`/transfers/${id}/eta`)),
+
+  predictDuration: (body: Record<string, unknown>) => request<DurationPrediction>(v1('/ai/predict/duration'), { method: 'POST', body }),
+  predictEta: (body: Record<string, unknown>) => request<EtaPrediction>(v1('/ai/predict/eta'), { method: 'POST', body }),
+  forecast: (hours = 12) => request<ForecastResponse>(v1(`/ai/forecast/emergencies?hours=${hours}`)),
+  accuracy: () =>
+    request<{
+      n: number;
+      mae_p50_min?: number;
+      coverage_p80?: number;
+      coverage_p90?: number;
+      bias_min?: number;
+      synthetic_holdout?: { active_model: string; active: { mae_p50: number; coverage_p80: number; coverage_p90: number; n: number } };
+    }>(v1('/ai/accuracy')),
+
+  simulate: (body: Record<string, unknown>) => request<SimulateResponse>(v1('/analytics/simulate'), { method: 'POST', body, timeoutMs: 60_000 }),
+  processMining: (windowMin?: number) => request<ProcessMiningResponse>(v1(`/analytics/process-mining${windowMin ? `?window_min=${windowMin}` : ''}`)),
+
+  notifications: (limit = 30) => request<Page<NotificationItem> & { unread: number }>(v1(`/notifications?limit=${limit}`)),
+  readNotification: (id: number) => request<NotificationItem>(v1(`/notifications/${id}/read`), { method: 'POST' }),
+  readAllNotifications: () => request<{ marked: number }>(v1('/notifications/read-all'), { method: 'POST' }),
+};

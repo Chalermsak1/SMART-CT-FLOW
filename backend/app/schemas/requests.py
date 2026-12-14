@@ -1,0 +1,232 @@
+"""Validated request bodies (Pydantic v2). Unknown fields are rejected."""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+Protocol = Literal["brain", "chest", "abdomen", "cta"]
+Mobility = Literal["ambulatory", "wheelchair", "stretcher", "icu"]
+Category = Literal["OPD", "IPD", "ICU", "ER", "TRANSFER"]
+EmergencyType = Literal["stroke", "trauma", "pulmonary_embolism", "acute_abdomen"]
+MachineId = Literal["CT-1", "CT-2"]
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class LoginRequest(Strict):
+    username: str = Field(min_length=2, max_length=64)
+    password: str = Field(min_length=6, max_length=72)
+
+
+class UserCreate(Strict):
+    username: str = Field(min_length=3, max_length=64, pattern=r"^[a-z0-9._-]+$")
+    full_name: str = Field(min_length=2, max_length=120)
+    role: Literal["admin", "radiologist", "radiologic_technologist", "nurse", "er_staff", "transfer_coordinator", "analyst"]
+    password: str = Field(min_length=10, max_length=72)
+    hospital_code: str = "HOSP-B"
+
+
+class UserUpdate(Strict):
+    role: Literal["admin", "radiologist", "radiologic_technologist", "nurse", "er_staff", "transfer_coordinator",
+                  "analyst"] | None = None
+    is_active: bool | None = None
+    full_name: str | None = Field(default=None, min_length=2, max_length=120)
+
+
+class PatientCreate(Strict):
+    category: Category
+    mobility: Mobility = "ambulatory"
+    isolation: bool = False
+    age_band: Literal["18-29", "30-39", "40-49", "50-59", "60-69", "70-79", "80+"] = "50-59"
+    sex: Literal["F", "M"] = "F"
+    weight_kg: float = Field(default=70.0, gt=0, lt=400)
+    egfr: float | None = Field(default=None, ge=0, le=200)
+    egfr_recent: bool = False
+    contrast_allergy: bool = False
+    iv_in_situ: bool = False
+    clinical_note: str | None = Field(default=None, max_length=300)
+
+
+class PatientUpdate(Strict):
+    mobility: Mobility | None = None
+    isolation: bool | None = None
+    weight_kg: float | None = Field(default=None, gt=0, lt=400)
+    egfr: float | None = Field(default=None, ge=0, le=200)
+    egfr_recent: bool | None = None
+    contrast_allergy: bool | None = None
+    iv_in_situ: bool | None = None
+    clinical_note: str | None = Field(default=None, max_length=300)
+
+
+class ExamCreate(Strict):
+    patient_id: int
+    protocol: Protocol
+    contrast: bool = False
+    appointment_minute: float | None = Field(default=None, ge=0, le=24 * 60)
+
+
+class PriorityUpdate(Strict):
+    priority: int = Field(ge=1, le=3)
+    reason: str = Field(min_length=3, max_length=200)
+    expected_row_version: int | None = None
+
+
+class MachineStatusUpdate(Strict):
+    status: Literal["available", "down", "maintenance"]
+    reason: str | None = Field(default=None, max_length=200)
+    expected_minutes: float | None = Field(default=None, gt=0, le=24 * 60)
+    expected_row_version: int | None = None
+
+
+class CapabilityUpdate(Strict):
+    protocol: Protocol
+    supported: bool = True
+    contrast_supported: bool = True
+    setup_extra_min: float = Field(default=0.0, ge=0, le=30)
+    preferred: bool = False
+
+
+class OptimizeRequest(Strict):
+    reason: str = Field(default="Manual re-optimisation", min_length=3, max_length=200)
+    quantile: Literal["p50", "p80", "p90"] | None = None
+    batching: bool = False
+
+
+class ApproveRequest(Strict):
+    expected_active_version: int = Field(ge=0)
+    comment: str | None = Field(default=None, max_length=300)
+
+
+class RejectRequest(Strict):
+    reason: str = Field(min_length=3, max_length=300)
+
+
+class RollbackRequest(Strict):
+    expected_active_version: int = Field(ge=0)
+    reason: str = Field(min_length=3, max_length=300)
+
+
+class EmergencyCreate(Strict):
+    emergency_type: EmergencyType
+    mobility: Mobility = "stretcher"
+    weight_kg: float = Field(default=75.0, gt=0, lt=400)
+    isolation: bool = False
+    note: str | None = Field(default=None, max_length=200)
+    force_machine: MachineId | None = None
+
+
+class EmergencyWhatIf(Strict):
+    emergency_type: EmergencyType
+    mobility: Mobility = "stretcher"
+    weight_kg: float = Field(default=75.0, gt=0, lt=400)
+
+
+class EmergencyPreview(Strict):
+    force_machine: MachineId | None = None
+
+
+class TransferCreate(Strict):
+    referring_code: str = Field(pattern=r"^HOSP-[A-Z]$")
+    protocol: Protocol
+    contrast: bool = False
+    mobility: Mobility = "stretcher"
+    urgency: Literal["urgent", "semi_urgent"] = "semi_urgent"
+    clinical_summary: str | None = Field(default=None, max_length=300)
+    weight_kg: float = Field(default=70.0, gt=0, lt=400)
+    iv_in_situ: bool = False
+    egfr: float | None = Field(default=None, ge=0, le=200)
+    egfr_recent: bool = True
+    departure_in_min: float = Field(default=25.0, ge=0, le=600)
+    pre_registered: bool = True
+
+
+class TrafficReport(Strict):
+    delay_min: float = Field(gt=0, le=90)
+
+
+class DurationRequest(Strict):
+    exam_id: int | None = None
+    protocol: Protocol | None = None
+    contrast: bool = False
+    mobility: Mobility = "ambulatory"
+    category: Category = "OPD"
+    isolation: bool = False
+    machine_id: MachineId | None = None
+    iv_in_room: bool = False
+    emergency_type: EmergencyType | None = None
+    prior_room_min: float | None = Field(default=None, gt=0, le=240)
+    weight_kg: float | None = Field(default=None, gt=0, lt=400)
+
+    @field_validator("protocol")
+    @classmethod
+    def _p(cls, v):  # noqa: ANN001, ANN206
+        return v
+
+
+class EtaRequest(Strict):
+    transfer_id: int | None = None
+    distance_km: float | None = Field(default=None, gt=0, le=500)
+    progress_km: float = Field(default=0.0, ge=0)
+    departed_minutes_ago: float | None = Field(default=None, ge=0, le=600)
+    planned_departure_in_min: float = Field(default=0.0, ge=0, le=600)
+    observed_speed_kmh: float | None = Field(default=None, gt=0, le=200)
+    reported_delay_min: float = Field(default=0.0, ge=0, le=120)
+    pre_registered: bool = True
+    contrast: bool = False
+    iv_in_situ: bool = False
+
+
+class TrainRequest(Strict):
+    algorithm: Literal["sklearn_hgb", "catboost"] = "sklearn_hgb"
+    samples: int = Field(default=3000, ge=300, le=50000)
+    seed: int = 7
+    activate: bool = False
+    include_operational_history: bool = True
+
+
+class BatchingRequest(Strict):
+    apply_as_proposal: bool = False
+
+
+class ShadowRun(Strict):
+    mode: Literal["live_snapshot", "day_replay"] = "live_snapshot"
+    strategy: Literal["balanced", "throughput", "patient_first", "batching", "greedy"] = "balanced"
+    prep_bay: bool = True
+    lane_splitting: bool = True
+    eta_sync: bool = True
+
+
+class SimulateRequest(Strict):
+    n_patients: int = Field(default=95, ge=20, le=400)
+    emergencies: int = Field(default=4, ge=0, le=30)
+    prep_bay: bool = True
+    lane_splitting: bool = True
+    eta_sync: bool = True
+    seed: int = Field(default=9520, ge=0, le=2**31 - 1)
+    contrast_bias: float = Field(default=0.0, ge=-0.5, le=0.5)
+    include_records: bool = False
+
+
+class SpeedRequest(Strict):
+    speed: float = Field(gt=0, le=600, description="simulated seconds per real second")
+
+
+class AdvanceRequest(Strict):
+    minutes: float = Field(gt=0, le=240)
+
+
+class ResetRequest(Strict):
+    scenario: Literal["normal", "high_volume", "uneven", "emergency_case1", "emergency_case2", "multi_emergency",
+                      "delayed_transfer", "machine_downtime", "shadow"] = "normal"
+    seed: int | None = Field(default=None, ge=0, le=2**31 - 1)
+    n_patients: int | None = Field(default=None, ge=10, le=400)
+    start_minute: float | None = Field(default=None, ge=8 * 60, le=19 * 60)
+    running: bool | None = None
+
+
+class LaneAssistRequest(Strict):
+    enabled: bool

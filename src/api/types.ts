@@ -1,0 +1,467 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// Typed contracts for the Smart CT Flow backend (FastAPI, /api/v1). Times are
+// "minutes since local midnight" (Asia/Bangkok) unless the field name ends in
+// `_at` / is an ISO string. All data served by the backend is synthetic.
+// ─────────────────────────────────────────────────────────────────────────────
+
+export type ApiMachineId = 'CT-1' | 'CT-2';
+export type ApiProtocol = 'brain' | 'chest' | 'abdomen' | 'cta';
+export type ApiMobility = 'ambulatory' | 'wheelchair' | 'stretcher' | 'icu';
+export type ApiCategory = 'OPD' | 'IPD' | 'ICU' | 'ER' | 'TRANSFER';
+export type ApiEmergencyType = 'stroke' | 'trauma' | 'pulmonary_embolism' | 'acute_abdomen';
+export type Role = 'admin' | 'radiologist' | 'radiologic_technologist' | 'nurse' | 'er_staff' | 'transfer_coordinator' | 'analyst';
+
+export interface AuthUser {
+  id: number;
+  username: string;
+  full_name: string;
+  role: Role;
+  hospital: string | null;
+  is_active: boolean;
+  permissions: string[];
+  audiences: string[];
+}
+
+export interface LoginResponse {
+  access_token: string;
+  token_type: 'bearer';
+  expires_in: number;
+  user: AuthUser;
+}
+
+export interface PrepTaskBrief {
+  kind: string;
+  status: 'pending' | 'in_progress' | 'done' | 'waived';
+  required: boolean;
+  bay: number | null;
+  est_min: number;
+  started: number | null;
+  completed: number | null;
+}
+
+export interface ExamBrief {
+  exam_id: number;
+  accession: string;
+  pseudo_id: string;
+  category: ApiCategory;
+  protocol: ApiProtocol;
+  protocol_label: string;
+  contrast: boolean;
+  mobility: ApiMobility;
+  isolation: boolean;
+  priority: 1 | 2 | 3;
+  is_emergency: boolean;
+  status: string;
+  machine_id: ApiMachineId | null;
+  preferred_lane: 'fast_track' | 'complex';
+  arrived: number | null;
+  ready: number | null;
+  room_in: number | null;
+  scan_start: number | null;
+  scan_end: number | null;
+  room_out: number | null;
+  expected_arrival: number | null;
+  appointment: number | null;
+  est_p50: number | null;
+  est_p80: number | null;
+  est_p90: number | null;
+  rerouted: boolean;
+  tasks: PrepTaskBrief[];
+}
+
+export interface CurrentExam extends ExamBrief {
+  predicted_room_ready: number;
+  predicted_room_ready_p90: number;
+  remaining_scan_min: number;
+  predicted_scan_end: number;
+}
+
+export interface QueueItem extends ExamBrief {
+  position: number;
+  queue_status: 'waiting' | 'called' | 'started' | 'removed';
+  lane_assist: boolean;
+  planned_start: number | null;
+  projected_start: number | null;
+  projected_end: number | null;
+  wait_so_far: number | null;
+  plan_id: number | null;
+}
+
+export interface MachineSnapshot {
+  id: ApiMachineId;
+  name: string;
+  lane: 'fast_track' | 'complex';
+  status: 'available' | 'down' | 'maintenance';
+  phase: 'idle' | 'positioning' | 'scanning' | 'turnover' | 'down';
+  row_version: number;
+  staff_ready: boolean;
+  down_reason: string | null;
+  down_until: number | null;
+  current: CurrentExam | null;
+  next: QueueItem | null;
+  queue_length: number;
+  completed_today: number;
+  overflow_in: number;
+  available_at: number;
+  available_p90: number;
+  speed_factor: number;
+  icu_capable: boolean;
+}
+
+export interface HospitalRef {
+  id: number;
+  code: string;
+  name: string;
+  x: number;
+  y: number;
+}
+
+export type TransferStatusApi = 'requested' | 'accepted' | 'patient_ready' | 'departed' | 'arrived' | 'ct_ready' | 'scanned' | 'cancelled';
+
+export interface TransferSnapshot {
+  id: number;
+  code: string;
+  status: TransferStatusApi;
+  urgency: 'urgent' | 'semi_urgent';
+  exam_id: number;
+  pseudo_id: string;
+  protocol: ApiProtocol;
+  contrast: boolean;
+  referring: HospitalRef;
+  receiving: HospitalRef;
+  requested: number | null;
+  accepted: number | null;
+  planned_departure: number | null;
+  departed: number | null;
+  arrived: number | null;
+  ct_ready: number | null;
+  distance_km: number;
+  progress_km: number;
+  remaining_km: number;
+  position: [number, number] | null;
+  route?: [number, number][];
+  speed_kmh: number | null;
+  traffic_delay_min: number;
+  eta: number | null;
+  eta_low: number | null;
+  eta_high: number | null;
+  predicted_ct_ready: number | null;
+  internal_prep_min: number | null;
+  pre_registered: boolean;
+  buffer_reserved: boolean;
+  fhir_service_request_id: string | null;
+  fhir_task_id: string | null;
+  clinical_summary: string | null;
+}
+
+export interface EmergencySnapshot {
+  id: number;
+  code: string;
+  type: ApiEmergencyType;
+  label?: string;
+  status: 'received' | 'proposed' | 'approved' | 'rejected' | 'in_scan' | 'completed';
+  door: number;
+  door_clock?: string;
+  case_type: 'case1' | 'case2' | 'single' | 'both_idle' | null;
+  recommended_machine: ApiMachineId | null;
+  proposed_plan_id: number | null;
+  approved_plan_id: number | null;
+  predicted_door_to_ct: number | null;
+  actual_door_to_ct: number | null;
+  exam_id: number;
+  pseudo_id: string | null;
+  protocol: ApiProtocol | null;
+  exam_status: string | null;
+  machine_id: ApiMachineId | null;
+  analysis?: RoutingAnalysis;
+}
+
+export interface MachineOption {
+  machine_id: ApiMachineId;
+  compatible: boolean;
+  reason: string | null;
+  busy: boolean;
+  active_label: string | null;
+  active_phase: string | null;
+  remaining_scan_min: number;
+  remaining_total_p50: number;
+  remaining_total_p90: number;
+  available_at: number;
+  available_p90: number;
+  changeover_min: number;
+  in_room_setup_min: number;
+  transport_min: number;
+  staff_ready: boolean;
+  preferred_lane: boolean;
+  uncertainty_min: number;
+  room_in_at: number;
+  scan_start_p50: number;
+  door_to_ct_p50: number;
+  door_to_ct_p90: number;
+  readiness_penalty: number;
+  emergencies_ahead?: number;
+}
+
+export interface RoutingAnalysis {
+  case_type: 'case1' | 'case2' | 'single' | 'both_idle';
+  recommended_machine: ApiMachineId | null;
+  rationale: string[];
+  options: MachineOption[];
+  similarity_threshold: number;
+  tie_tolerance: number;
+  optimizer_machine?: ApiMachineId;
+  optimizer_room_in?: number;
+  optimizer_scan_start?: number;
+  agrees_with_analysis?: boolean;
+  forced_machine?: ApiMachineId | null;
+}
+
+export interface Kpis {
+  total_scheduled: number;
+  completed: number;
+  remaining: number;
+  in_progress: number;
+  emergencies_total: number;
+  emergencies_completed: number;
+  emergencies_pending_approval: number;
+  avg_wait_min: number;
+  p90_wait_min: number;
+  avg_door_to_ct_min: number | null;
+  utilization: Record<ApiMachineId, number>;
+  throughput_per_hour: number;
+  bottleneck: { stage: string; label: string; mean: number; p90: number; target: number; score: number } | null;
+  est_finish: number | null;
+}
+
+export interface OpEvent {
+  id: number;
+  kind: string;
+  category: 'queue' | 'prep' | 'machine' | 'emergency' | 'transfer' | 'schedule' | 'system' | string;
+  machine_id: ApiMachineId | null;
+  exam_id: number | null;
+  message: string;
+  payload: Record<string, unknown>;
+  sim_at: string;
+  clock: string;
+  minute: number;
+}
+
+export interface PendingPlan {
+  id: number;
+  version: number;
+  kind: string;
+  reason: string;
+  emergency_case_id: number | null;
+  based_on_version: number | null;
+  affected: number;
+}
+
+export interface Snapshot {
+  clock: {
+    service_day: string;
+    minute: number;
+    label: string;
+    iso: string;
+    running: boolean;
+    speed: number;
+    scenario: string;
+    seed: number;
+    lane_assist: boolean;
+    timezone: string;
+  };
+  schedule: { active_version: number; active_plan_id: number | null; pending: PendingPlan[] };
+  machines: MachineSnapshot[];
+  queue: Record<ApiMachineId, QueueItem[]>;
+  prep: { bays: { bay: number; exam_id: number | null; pseudo_id?: string; task?: string; started?: number | null; expected_end?: number }[]; upcoming: (ExamBrief & { projected_start: number | null })[] };
+  transfers: TransferSnapshot[];
+  emergencies: EmergencySnapshot[];
+  kpis: Kpis;
+  events: OpEvent[];
+  notifications: { unread_by_audience: Record<string, number> };
+}
+
+export interface PlanChanges {
+  affected_count: number;
+  delayed_count: number;
+  earlier_count: number;
+  moved_count: number;
+  avg_delay_min: number;
+  max_delay_min: number;
+  total_delay_patient_min: number;
+  affected?: { exam_id: number; label: string; priority: number; from_machine: string | null; to_machine: string; old_start: string | null; new_start: string; shift_min: number | null; moved_machine: boolean }[];
+  added?: { exam_id: number; label: string; machine_id: string; start: string; is_emergency: boolean }[];
+}
+
+export interface PlanSummary {
+  id: number;
+  version: number;
+  kind: string;
+  status: 'proposed' | 'active' | 'superseded' | 'rejected' | 'expired';
+  reason: string;
+  service_day: string;
+  based_on_version: number | null;
+  parent_plan_id: number | null;
+  rollback_of_plan_id: number | null;
+  emergency_case_id: number | null;
+  created_at: string;
+  sim_at: string;
+  decided_at: string | null;
+  content_hash: string;
+  solver: Record<string, unknown>;
+  changes: PlanChanges;
+  metrics: Record<string, unknown>;
+}
+
+export interface EmergencyCaseResponse extends EmergencySnapshot {
+  proposed_plan?: PlanSummary;
+  idempotent_replay?: boolean;
+}
+
+export interface WhatIfOption {
+  machine_id: ApiMachineId;
+  compatible: boolean;
+  reason?: string | null;
+  door_to_ct_min?: number;
+  room_in?: number;
+  scan_start?: number;
+  analysis?: MachineOption;
+  changes?: PlanChanges;
+  solver?: { status: string; solve_ms: number; window: number; notes: string[] };
+}
+
+export interface WhatIfResponse {
+  dry_run: true;
+  now: number;
+  case_type: RoutingAnalysis['case_type'];
+  recommended_machine: ApiMachineId | null;
+  recommended_door_to_ct_min: number | null;
+  rationale: string[];
+  options: WhatIfOption[];
+  best_door_to_ct_min: number | null;
+  note: string;
+}
+
+export interface DurationComponent {
+  name: string;
+  phase: 'pre_scan' | 'scan' | 'turnover';
+  median: number;
+  sigma: number;
+  p90: number;
+}
+
+export interface DurationPrediction {
+  p50: number;
+  p80: number;
+  p90: number;
+  mean: number;
+  std: number;
+  uncertainty: number;
+  model: string;
+  components: DurationComponent[];
+  adjustments: Record<string, unknown>;
+  phases: Record<string, { p50: number; p90: number }>;
+  active_model?: string;
+}
+
+export interface EtaPrediction {
+  now: number;
+  phase: 'not_departed' | 'en_route' | 'arrived';
+  remaining_km: number;
+  speed_used_km_per_min: number;
+  arrival_p50: number;
+  arrival_low: number;
+  arrival_high: number;
+  ct_ready_p50: number;
+  ct_ready_p80: number;
+  ct_ready_p90: number;
+  internal_prep: { total: number; [k: string]: unknown };
+  notes: string[];
+}
+
+export interface ForecastResponse {
+  model: string;
+  start_hour: number;
+  expected_total: number;
+  hours: { hour: number; expected: number; p90_count: number; buffer_min: number }[];
+  backtest: { mae_model: number; mae_naive_last_week: number; holdout_hours: number; daily_total_actual: number; daily_total_forecast: number };
+  note: string;
+}
+
+export interface DesMetrics {
+  avg_wait_min: number;
+  p90_wait_min: number;
+  avg_door_to_ct_min: number | null;
+  operating_hours: number;
+  throughput_per_hour: number;
+  overtime_min: number;
+  idle_min: number;
+  avg_utilization: number;
+  transfer_arrival_to_ct_min: number | null;
+  [k: string]: unknown;
+}
+
+export interface SimulateResponse {
+  config: Record<string, unknown>;
+  fingerprint: string;
+  traditional: { policy: string; metrics: DesMetrics; unserved: number[] };
+  smart: { policy: string; metrics: DesMetrics; unserved: number[] };
+  delta: Record<string, { traditional: number; smart: number; change: number; change_pct: number | null }>;
+}
+
+export interface ProcessMiningResponse {
+  patients: number;
+  stages: { id: string; label: string; target: number; n: number; mean: number | null; p50: number | null; p90: number | null; score: number; bottleneck: boolean }[];
+  bottleneck: string | null;
+  window_min: number | null;
+  category: string | null;
+}
+
+export interface NotificationItem {
+  id: number;
+  kind: string;
+  audience: string;
+  severity: 'info' | 'warning' | 'critical';
+  title: string;
+  body: string;
+  exam_id: number | null;
+  patient_id: number | null;
+  transfer_id: number | null;
+  occurrences: number;
+  status: 'queued' | 'retrying' | 'delivered' | 'undelivered';
+  attempts: number;
+  created_at: string;
+  sim_at: string | null;
+  delivered_at: string | null;
+  read_at: string | null;
+  payload: Record<string, unknown>;
+}
+
+export interface Page<T> {
+  items: T[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface SimulationState {
+  service_day: string;
+  sim_minute: number;
+  clock: string;
+  running: boolean;
+  speed: number;
+  scenario: string;
+  seed: number;
+  n_patients: number;
+  lane_assist: boolean;
+  engine_ticks: number;
+  engine_error: string | null;
+  script_pending: number;
+}
+
+export type WsMessage =
+  | { type: 'hello'; data: { user: string | null; role: Role | null; audiences: string[] } }
+  | { type: 'snapshot'; data: Snapshot }
+  | { type: 'event'; data: OpEvent }
+  | { type: 'notification'; audience: string; data: NotificationItem }
+  | { type: 'pong' }
+  | { type: string; data?: unknown };

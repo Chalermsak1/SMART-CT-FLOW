@@ -1,0 +1,552 @@
+"""In-memory discrete-event simulation of a CT day (Digital Twin, Shadow replay, scale tests).
+
+Two policies on an identical synthetic cohort:
+
+* traditional — fixed 15-min slots, static lanes, strict FIFO, IV cannulation in
+  the room, manual transfer registration, emergencies wait for triage+transport
+  and then take the first free machine;
+* smart — predicted-duration packing across both lanes (if lane splitting),
+  personalised arrival times, prep bay (IV outside the room), call-the-next-ready
+  patient, dynamic lane assist, emergency routing analysis (Case 1/2) with a
+  modelled 1-minute human approval, reservation hold so an approved emergency is
+  not blocked by a routine patient started just before it, ETA-synced transfers.
+
+Ground truth comes from ``synthetic.Truth``; decisions only use predictions.
+"""
+
+from __future__ import annotations
+
+import heapq
+import itertools
+from dataclasses import asdict, dataclass, field
+
+import numpy as np
+
+from app.ai.duration import BaselineDurationModel, DurationInput
+from app.ai.eta import internal_prep, predict_eta
+from app.core import catalog as C
+from app.scheduler.emergency import analyse
+from app.scheduler.heuristic import greedy_schedule
+from app.scheduler.types import Job, JobDuration, MachineState
+from app.simulation.synthetic import SynthExam, generate_cohort, generate_emergencies
+
+TRAD_SLOT_MIN = 15.0
+TRAD_TRIAGE_MIN = 12.0
+TRAD_TRANSPORT_MIN = 4.0
+TRAD_UNBRIEFED_EXTRA = 1.5
+APPROVAL_LATENCY_MIN = 1.0
+MANUAL_TRANSFER_COORDINATION_MIN = 10.0
+DAY_PLAN_SLACK = 1.08
+
+
+@dataclass
+class DesConfig:
+    n_patients: int = C.DEFAULT_PATIENTS
+    emergencies: int = 4
+    prep_bay: bool = True
+    lane_splitting: bool = True
+    eta_sync: bool = True
+    seed: int = 9520
+    contrast_bias: float = 0.0
+    transfer_share: float = 0.05
+
+
+@dataclass
+class DesItem:
+    key: int
+    label: str
+    category: str
+    protocol: str
+    contrast: bool
+    priority: int
+    mobility: str
+    isolation: bool
+    weight_kg: float
+    preferred: str
+    allowed: list[str]
+    occupancy: dict[str, float]
+    pre_scan: dict[str, float]
+    pred_p50: dict[str, float]
+    pred_pre_scan: dict[str, float]
+    arrival: float = 0.0
+    ready: float = 0.0
+    active_prep: float = 0.0
+    is_emergency: bool = False
+    emergency_type: str | None = None
+    door: float | None = None
+    transfer_code: str | None = None
+    planned_machine: str | None = None
+    appointment: float | None = None
+
+
+@dataclass
+class DesPolicy:
+    name: str
+    skip_ahead: bool
+    lane_assist: bool
+    emergency_mode: str  # first_free | routed
+    hold_for_emergency: bool
+    lane_tolerance: float = C.LANE_TOLERANCE_MIN
+
+
+@dataclass
+class DesRecord:
+    key: int
+    label: str
+    category: str
+    protocol: str
+    contrast: bool
+    priority: int
+    is_emergency: bool
+    emergency_type: str | None
+    planned_machine: str | None
+    machine: str
+    arrival: float
+    ready: float
+    active_prep: float
+    room_in: float
+    scan_start: float
+    room_out: float
+    occupancy: float
+    changeover: float
+    wait: float
+    door_to_ct: float | None
+    rerouted: bool
+    transfer_code: str | None
+
+
+@dataclass
+class DesResult:
+    policy: str
+    records: list[DesRecord]
+    unserved: list[int]
+    metrics: dict = field(default_factory=dict)
+
+
+_SPECS = C.default_machine_specs()
+_MODEL = BaselineDurationModel(_SPECS)
+
+
+def _pred(ex: SynthExam, mid: str, *, iv_in_room: bool) -> tuple[float, float, float]:
+    p = _MODEL.predict(DurationInput(protocol=ex.protocol, contrast=ex.contrast, mobility=ex.patient.mobility,
+                                     category=ex.patient.category, isolation=ex.patient.isolation, machine_id=mid,
+                                     iv_in_room=iv_in_room, emergency_type=ex.emergency_type,
+                                     prior_room_min=ex.patient.prior_room_min, weight_kg=ex.patient.weight_kg))
+    return p.p50, p.p80, p.phases.get("pre_scan", {}).get("p50", 0.0)
+
+
+def make_item(ex: SynthExam, *, prep_bay: bool, unbriefed_extra: float = 0.0) -> DesItem:
+    iv_room = ex.iv_in_room(prep_bay=prep_bay)
+    allowed, occ, pre, p50, ppre = [], {}, {}, {}, {}
+    for mid, spec in _SPECS.items():
+        ok, _ = C.compatibility(spec, protocol=ex.protocol, contrast=ex.contrast, category=ex.patient.category,
+                                mobility=ex.patient.mobility, weight_kg=ex.patient.weight_kg)
+        if not ok:
+            continue
+        allowed.append(mid)
+        t = ex.truth.occupancy(spec, ex.protocol, iv_in_room=iv_room)
+        occ[mid] = t["total"] + unbriefed_extra
+        pre[mid] = t["positioning"] + t["setup"] + unbriefed_extra
+        a, _, c = _pred(ex, mid, iv_in_room=iv_room)
+        p50[mid], ppre[mid] = a, c
+    return DesItem(
+        key=ex.index, label=ex.patient.pseudo_id, category=ex.patient.category, protocol=ex.protocol,
+        contrast=ex.contrast, priority=ex.priority, mobility=ex.patient.mobility, isolation=ex.patient.isolation,
+        weight_kg=ex.patient.weight_kg, preferred=C.lane_machine(ex.preferred_lane), allowed=allowed, occupancy=occ,
+        pre_scan=pre, pred_p50=p50, pred_pre_scan=ppre, is_emergency=ex.is_emergency,
+        emergency_type=ex.emergency_type, door=ex.door_at, transfer_code=ex.transfer.code if ex.transfer else None)
+
+
+def prep_chain(exams: list[tuple[SynthExam, float]], *, prep_bay: bool) -> dict[int, tuple[float, float]]:
+    """Truth readiness given arrivals; bays are a shared resource. Returns index -> (ready, active_prep)."""
+    bays = [0.0] * C.PREP_BAY_COUNT
+    out = {}
+    for ex, arrival in sorted(exams, key=lambda e: e[1]):
+        t, active = arrival, 0.0
+        for kind, uses_bay in ex.prep_plan(prep_bay=prep_bay):
+            dur = ex.truth.prep.get(kind, 0.0)
+            if uses_bay:
+                i = int(np.argmin(bays))
+                t = max(t, bays[i])
+                t += dur + C.BAY_OVERHEAD_MIN
+                bays[i] = t
+            else:
+                t += dur
+            active += dur
+        out[ex.index] = (t, active)
+    return out
+
+
+def predicted_prep_lead(ex: SynthExam, *, prep_bay: bool) -> float:
+    total = 0.0
+    for kind, uses_bay in ex.prep_plan(prep_bay=prep_bay):
+        key = C.gown_kind(ex.protocol) if kind == "gown" else kind
+        total += C.PREP[key][0] + (C.BAY_OVERHEAD_MIN if uses_bay else 0.0)
+    return total
+
+
+def run_des(items: dict[int, DesItem], queues: dict[str, list[int]], policy: DesPolicy, *, now: float,
+            emergencies: list[DesItem], emergency_delay: dict[str, float],
+            machine_free: dict[str, float] | None = None,
+            last: dict[str, tuple[str | None, bool | None]] | None = None) -> DesResult:
+    specs = _SPECS
+    free = {m: (machine_free or {}).get(m, now) for m in specs}
+    pred_free = dict(free)
+    lastp = {m: (last or {}).get(m, (None, None)) for m in specs}
+    queues = {m: list(q) for m, q in queues.items()}
+    for m in specs:
+        queues.setdefault(m, [])
+    started: set[int] = set()
+    assigned: dict[str, list[DesItem]] = {m: [] for m in specs}
+    pool: list[DesItem] = []
+    records: list[DesRecord] = []
+    counter = itertools.count()
+    heap: list = []
+    for m in specs:
+        heapq.heappush(heap, (free[m], next(counter), "machine", m))
+    for e in emergencies:
+        heapq.heappush(heap, (max(now, e.door or now), next(counter), "door", e.key))
+    em_by_key = {e.key: e for e in emergencies}
+    em_ready: dict[tuple[int, str], float] = {}
+
+    def ready_em(e: DesItem, m: str) -> float:
+        return em_ready.get((e.key, m), (e.door or now) + emergency_delay.get(m, 0.0))
+
+    def start(it: DesItem, m: str, t: float, rerouted: bool) -> None:
+        co = C.changeover_min(specs[m], lastp[m][0], lastp[m][1], it.protocol, it.contrast)
+        room_in = t + co
+        scan_start = room_in + it.pre_scan[m]
+        room_out = room_in + it.occupancy[m]
+        wait = max(0.0, room_in - it.arrival - it.active_prep) if not it.is_emergency else max(0.0, room_in - (it.door or 0))
+        records.append(DesRecord(
+            key=it.key, label=it.label, category=it.category, protocol=it.protocol, contrast=it.contrast,
+            priority=it.priority, is_emergency=it.is_emergency, emergency_type=it.emergency_type,
+            planned_machine=it.planned_machine, machine=m, arrival=it.arrival if not it.is_emergency else (it.door or 0),
+            ready=it.ready if not it.is_emergency else ready_em(it, m), active_prep=it.active_prep, room_in=room_in,
+            scan_start=scan_start, room_out=room_out, occupancy=it.occupancy[m], changeover=co, wait=wait,
+            door_to_ct=(scan_start - it.door) if it.is_emergency and it.door is not None else None,
+            rerouted=rerouted, transfer_code=it.transfer_code))
+        started.add(it.key)
+        free[m] = room_out
+        pred_free[m] = room_in + it.pred_p50[m]
+        lastp[m] = (it.protocol, it.contrast)
+        for q in queues.values():
+            if it.key in q:
+                q.remove(it.key)
+        heapq.heappush(heap, (room_out, next(counter), "machine", m))
+
+    def route(e: DesItem, t: float) -> str:
+        if len(e.allowed) == 1:
+            return e.allowed[0]
+        job = Job(exam_id=e.key, label=e.label, protocol=e.protocol, contrast=e.contrast, priority=1,
+                  category=e.category, mobility=e.mobility, isolation=e.isolation, weight_kg=e.weight_kg,
+                  release=t, preferred_machine=e.preferred, is_emergency=True, door_at=e.door,
+                  durations={m: JobDuration(e.pred_p50[m], e.pred_p50[m], e.pred_p50[m], e.pred_pre_scan[m])
+                             for m in e.allowed})
+        states = {}
+        for m, spec in specs.items():
+            busy = free[m] > t
+            ahead = sum(x.pred_p50[m] for x in assigned[m])
+            states[m] = MachineState(spec=spec, available_at=max(t, pred_free[m] if busy else t) + ahead,
+                                     available_p90=max(t, pred_free[m] * 1.0 if busy else t) + ahead + (1.5 if busy else 0.0),
+                                     last_protocol=lastp[m][0], last_contrast=lastp[m][1],
+                                     active_exam_id=1 if busy else None)
+        res = analyse(job, states, t)
+        return res.recommended_machine or e.allowed[0]
+
+    def lane_candidate(m: str, t: float) -> DesItem | None:
+        for o in specs:
+            if o == m:
+                continue
+            est = max(pred_free[o], t)
+            for k in queues[o]:
+                it = items[k]
+                if it.ready > t:
+                    continue  # not ready yet: will not be called ahead of ready patients
+                if m in it.allowed and est >= t + policy.lane_tolerance:
+                    return it
+                est += it.pred_p50.get(o, 0.0)
+        return None
+
+    while heap:
+        t, _, kind, x = heapq.heappop(heap)
+        if kind == "door":
+            e = em_by_key[x]
+            if policy.emergency_mode == "routed":
+                m = route(e, t)
+                assigned[m].append(e)
+                heapq.heappush(heap, (max(t, free[m], ready_em(e, m)), next(counter), "machine", m))
+            else:
+                pool.append(e)
+                for m in specs:
+                    if m in e.allowed:
+                        heapq.heappush(heap, (max(t, free[m], ready_em(e, m)), next(counter), "machine", m))
+            continue
+        m = x
+        if free[m] > t + 1e-9:
+            continue
+        ems = assigned[m] if policy.emergency_mode == "routed" else [e for e in pool if m in e.allowed]
+        ready_now = [e for e in ems if ready_em(e, m) <= t + 1e-9]
+        if ready_now:
+            e = min(ready_now, key=lambda e: e.door or 0)
+            if policy.emergency_mode == "routed":
+                assigned[m].remove(e)
+            else:
+                pool.remove(e)
+            start(e, m, t, rerouted=False)
+            continue
+        q = [k for k in queues[m] if k not in started]
+        cand: DesItem | None = None
+        rerouted = False
+        if policy.skip_ahead:
+            # call the next READY patient; urgent (priority 2) before routine, then queue order
+            ready_q = [(items[k].priority, i, items[k]) for i, k in enumerate(q) if items[k].ready <= t + 1e-9]
+            cand = min(ready_q, key=lambda r: (r[0], r[1]))[2] if ready_q else None
+        elif q and items[q[0]].ready <= t + 1e-9:
+            cand = items[q[0]]
+        if cand is None and policy.lane_assist:
+            cand = lane_candidate(m, t)
+            rerouted = cand is not None
+        if cand is not None and policy.hold_for_emergency and ems:
+            r = min(ready_em(e, m) for e in ems)
+            if t + cand.pred_p50[m] > r:
+                cand = None
+        if cand is not None:
+            start(cand, m, t, rerouted)
+            continue
+        wake = []
+        if policy.skip_ahead:
+            wake += [items[k].ready for k in q if items[k].ready > t]
+        elif q:
+            wake.append(items[q[0]].ready)
+        wake += [ready_em(e, m) for e in ems if ready_em(e, m) > t]
+        if policy.lane_assist:
+            for o in specs:
+                if o != m:
+                    wake += [items[k].ready for k in queues[o] if items[k].ready > t and m in items[k].allowed]
+                    if any(items[k].ready <= t and m in items[k].allowed for k in queues[o]) and t < 26 * 60:
+                        wake.append(t + 1.0)
+        wake = [w for w in wake if w > t + 1e-9]
+        if wake:
+            heapq.heappush(heap, (min(wake), next(counter), "machine", m))
+    unserved = [k for q in queues.values() for k in q if k not in started]
+    unserved += [e.key for e in emergencies if e.key not in started]
+    return DesResult(policy.name, sorted(records, key=lambda r: r.room_in), sorted(set(unserved)))
+
+
+TRADITIONAL = DesPolicy("traditional", skip_ahead=False, lane_assist=False, emergency_mode="first_free",
+                        hold_for_emergency=False)
+
+
+def smart_policy(lane_splitting: bool) -> DesPolicy:
+    return DesPolicy("smart", skip_ahead=True, lane_assist=lane_splitting, emergency_mode="routed",
+                     hold_for_emergency=True)
+
+
+@dataclass
+class Day:
+    cfg: DesConfig
+    exams: list[SynthExam]
+    emergencies: list[SynthExam]
+
+    @property
+    def fingerprint(self) -> str:
+        import hashlib
+
+        h = hashlib.sha256()
+        for e in self.exams + self.emergencies:
+            h.update(f"{e.patient.pseudo_id}|{e.protocol}|{e.contrast}|{e.truth.scan_base:.4f}|{e.door_at}".encode())
+        return h.hexdigest()[:12].upper()
+
+
+def build_day(cfg: DesConfig) -> Day:
+    used: set[str] = set()
+    exams = generate_cohort(cfg.n_patients, cfg.seed, contrast_bias=cfg.contrast_bias,
+                            transfer_share=cfg.transfer_share, used_ids=used)
+    ems = generate_emergencies(cfg.emergencies, cfg.seed, used_ids=used)
+    return Day(cfg, exams, ems)
+
+
+def _transfer_arrival(ex: SynthExam, *, synced: bool) -> float:
+    tr = ex.transfer
+    assert tr is not None
+    depart = tr.planned_departure if synced else tr.planned_departure + MANUAL_TRANSFER_COORDINATION_MIN
+    return depart + tr.travel_minutes()
+
+
+def simulate_traditional(day: Day) -> DesResult:
+    items: dict[int, DesItem] = {}
+    queues: dict[str, list[int]] = {"CT-1": [], "CT-2": []}
+    arrivals: list[tuple[SynthExam, float]] = []
+    slot_n = {"CT-1": 0, "CT-2": 0}
+    transfers = [e for e in day.exams if e.transfer]
+    for ex in day.exams:
+        it = make_item(ex, prep_bay=False)
+        # Classic static split: contrast (and ICU) on CT-2, everything else on CT-1.
+        m = "CT-2" if (ex.contrast or ex.patient.category == "ICU" or "CT-1" not in it.allowed) else "CT-1"
+        it.planned_machine = m
+        if ex.transfer:
+            arrival = _transfer_arrival(ex, synced=False)
+            it.appointment = None
+        else:
+            slot = C.OPERATING_START_MIN + TRAD_SLOT_MIN * slot_n[m]
+            slot_n[m] += 1
+            it.appointment = slot
+            arrival = slot - (30.0 if ex.patient.category == "OPD" else 15.0) + ex.truth.lateness
+        it.arrival = arrival
+        items[it.key] = it
+        arrivals.append((ex, arrival))
+    chain = prep_chain(arrivals, prep_bay=False)
+    for ex in day.exams:
+        it = items[ex.index]
+        ready, active = chain[ex.index]
+        if ex.transfer:
+            ready += C.TRANSFER_REGISTRATION_MANUAL_MIN
+            active += C.TRANSFER_REGISTRATION_MANUAL_MIN
+        it.ready, it.active_prep = ready, active
+    # Static lanes in appointment order; transfers join their lane queue when they arrive.
+    for m in queues:
+        lane = [it for it in items.values() if it.planned_machine == m]
+        lane.sort(key=lambda it: it.appointment if it.appointment is not None else it.ready)
+        queues[m] = [it.key for it in lane]
+    ems = [make_item(e, prep_bay=False, unbriefed_extra=TRAD_UNBRIEFED_EXTRA) for e in day.emergencies]
+    for e in ems:
+        e.arrival = e.door or 0
+    delay = {m: TRAD_TRIAGE_MIN + TRAD_TRANSPORT_MIN for m in _SPECS}
+    res = run_des(items, queues, TRADITIONAL, now=C.OPERATING_START_MIN - 60, emergencies=ems, emergency_delay=delay)
+    res.metrics = compute_metrics(res, len(transfers))
+    return res
+
+
+def plan_smart(day: Day) -> tuple[dict[int, DesItem], dict[str, list[int]], dict[int, float]]:
+    cfg = day.cfg
+    items = {ex.index: make_item(ex, prep_bay=cfg.prep_bay) for ex in day.exams}
+    specs = _SPECS
+    jobs = []
+    for ex in day.exams:
+        it = items[ex.index]
+        release = float(C.OPERATING_START_MIN)
+        if ex.transfer:
+            tr = ex.transfer
+            prep = internal_prep(pre_registered=cfg.eta_sync, contrast=ex.contrast, iv_in_situ=ex.patient.iv_in_situ)
+            eta = predict_eta(now=tr.request_at, distance_km=tr.distance_km, progress_km=0.0, departed_at=None,
+                              planned_departure=tr.planned_departure, prep=prep)
+            release = eta.ct_ready_p80 if cfg.eta_sync else eta.ct_ready_p80 + MANUAL_TRANSFER_COORDINATION_MIN
+        durs = {}
+        for m in it.allowed:
+            p50, p80, pre = _pred(ex, m, iv_in_room=ex.iv_in_room(prep_bay=cfg.prep_bay))
+            # Day-plan packing value: P50 x slack (dense booking; live re-optimisation uses P80).
+            durs[m] = JobDuration(p50, p50 * DAY_PLAN_SLACK, p80 * 1.15, pre)
+        jobs.append(Job(exam_id=ex.index, label=it.label, protocol=ex.protocol, contrast=ex.contrast,
+                        priority=ex.priority, category=ex.patient.category, mobility=ex.patient.mobility,
+                        isolation=ex.patient.isolation, weight_kg=ex.patient.weight_kg, release=release,
+                        durations=durs, preferred_machine=it.preferred,
+                        fixed_machine=None if cfg.lane_splitting else (it.preferred if it.preferred in it.allowed else None)))
+    # Emergency buffer capacity: reserve expected emergency minutes by planning against slightly inflated durations.
+    buffer = 1.0 + 0.012 * cfg.emergencies
+    for j in jobs:
+        for d in j.durations.values():
+            d.p80 *= buffer
+    machines = {m: MachineState(spec=s, available_at=C.OPERATING_START_MIN, available_p90=C.OPERATING_START_MIN)
+                for m, s in specs.items()}
+    sol = greedy_schedule(jobs, machines, C.OPERATING_START_MIN, quantile="p80", ordered=True)
+    queues = {m: [p.exam_id for p in sol.machine_sequence(m)] for m in specs}
+    starts = {p.exam_id: p.start for p in sol.placements}
+    for p in sol.placements:
+        items[p.exam_id].planned_machine = p.machine_id
+        items[p.exam_id].appointment = p.start
+    return items, queues, starts
+
+
+def simulate_smart(day: Day) -> DesResult:
+    cfg = day.cfg
+    items, queues, starts = plan_smart(day)
+    arrivals = []
+    by_idx = {ex.index: ex for ex in day.exams}
+    for k, it in items.items():
+        ex = by_idx[k]
+        if ex.transfer:
+            arr = _transfer_arrival(ex, synced=cfg.eta_sync)
+        else:
+            lead = predicted_prep_lead(ex, prep_bay=cfg.prep_bay) + (6.0 if ex.patient.category == "OPD" else 3.0)
+            arr = starts[k] - lead + ex.truth.lateness
+        it.arrival = arr
+        arrivals.append((ex, arr))
+    chain = prep_chain(arrivals, prep_bay=cfg.prep_bay)
+    for k, it in items.items():
+        ready, active = chain[k]
+        if by_idx[k].transfer:
+            reg = C.TRANSFER_REGISTRATION_PREREGISTERED_MIN if cfg.eta_sync else C.TRANSFER_REGISTRATION_MANUAL_MIN
+            ready += reg
+            active += reg
+        it.ready, it.active_prep = ready, active
+    ems = [make_item(e, prep_bay=cfg.prep_bay) for e in day.emergencies]
+    for e in ems:
+        e.arrival = e.door or 0
+    delay = {m: APPROVAL_LATENCY_MIN + s.transport_from_ed_min for m, s in _SPECS.items()}
+    res = run_des(items, queues, smart_policy(cfg.lane_splitting), now=C.OPERATING_START_MIN - 60,
+                  emergencies=ems, emergency_delay=delay)
+    res.metrics = compute_metrics(res, sum(1 for e in day.exams if e.transfer))
+    return res
+
+
+def compute_metrics(res: DesResult, n_transfers: int = 0) -> dict:
+    recs = res.records
+    routine = [r for r in recs if not r.is_emergency]
+    ems = [r for r in recs if r.is_emergency]
+    if not recs:
+        return {"served": 0}
+    day_end = max(r.room_out for r in recs)
+    start = C.OPERATING_START_MIN
+    span = max(1e-6, day_end - start)
+    per_machine = {}
+    for m in _SPECS:
+        mr = [r for r in recs if r.machine == m]
+        busy = sum(r.room_out - r.room_in + r.changeover for r in mr)
+        end = max((r.room_out for r in mr), default=start)
+        per_machine[m] = {
+            "exams": len(mr), "busy_min": round(busy, 1), "end": round(end, 1),
+            "utilization": round(busy / span, 4), "idle_min": round(max(0.0, end - start - busy), 1),
+            "overtime_min": round(max(0.0, end - C.OPERATING_END_MIN), 1),
+        }
+    waits = np.array([r.wait for r in routine]) if routine else np.array([0.0])
+    doors = [r.door_to_ct for r in ems if r.door_to_ct is not None]
+    tr = [r for r in routine if r.transfer_code]
+    ops_h = span / 60
+    return {
+        "served": len(recs),
+        "routine_served": len(routine),
+        "emergencies_served": len(ems),
+        "unserved": len(res.unserved),
+        "avg_wait_min": round(float(waits.mean()), 2),
+        "p90_wait_min": round(float(np.percentile(waits, 90)), 2),
+        "max_wait_min": round(float(waits.max()), 2),
+        "avg_door_to_ct_min": round(float(np.mean(doors)), 2) if doors else None,
+        "max_door_to_ct_min": round(float(np.max(doors)), 2) if doors else None,
+        "day_end_min": round(day_end, 1),
+        "operating_hours": round(ops_h, 2),
+        "throughput_per_hour": round(len(recs) / ops_h, 2),
+        "within_window": sum(1 for r in recs if r.room_out <= C.OPERATING_END_MIN),
+        "overtime_min": round(sum(v["overtime_min"] for v in per_machine.values()), 1),
+        "idle_min": round(sum(v["idle_min"] for v in per_machine.values()), 1),
+        "avg_utilization": round(float(np.mean([v["utilization"] for v in per_machine.values()])), 4),
+        "lane_reroutes": sum(1 for r in recs if r.rerouted),
+        "changeover_min": round(sum(r.changeover for r in recs), 1),
+        "transfer_arrival_to_ct_min": round(float(np.mean([r.scan_start - r.arrival for r in tr])), 2) if tr else None,
+        "machines": per_machine,
+        "n_transfers": n_transfers,
+    }
+
+
+def compare(cfg: DesConfig) -> dict:
+    day = build_day(cfg)
+    trad = simulate_traditional(day)
+    smart = simulate_smart(day)
+    delta = {}
+    for k in ("avg_wait_min", "p90_wait_min", "avg_door_to_ct_min", "operating_hours", "throughput_per_hour",
+              "overtime_min", "idle_min", "avg_utilization", "transfer_arrival_to_ct_min"):
+        a, b = trad.metrics.get(k), smart.metrics.get(k)
+        if a is not None and b is not None:
+            delta[k] = {"traditional": a, "smart": b, "change": round(b - a, 3),
+                        "change_pct": round(100 * (b - a) / a, 1) if a else None}
+    return {"config": asdict(cfg), "fingerprint": day.fingerprint, "traditional": trad, "smart": smart, "delta": delta}

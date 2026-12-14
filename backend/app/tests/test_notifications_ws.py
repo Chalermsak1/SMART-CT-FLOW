@@ -1,0 +1,78 @@
+"""Notifications (dedup, retry, read state) and the authenticated WebSocket stream."""
+
+from __future__ import annotations
+
+import pytest
+from starlette.websockets import WebSocketDisconnect
+
+from app.core.timeutil import utcnow
+from app.services.clock import sim_now
+from app.services.notifications import dispatch_pending, notify
+
+
+def test_dedup_and_update_in_place(day, db):
+    now = sim_now(db)
+    n1, c1 = notify(db, kind="t", audience="staff", title="A", body="one", dedup_key="k:1", sim_at=now.utc)
+    n2, c2 = notify(db, kind="t", audience="staff", title="A", body="one", dedup_key="k:1", sim_at=now.utc)
+    assert c1 and not c2 and n1.id == n2.id and n2.occurrences == 2
+    n3, c3 = notify(db, kind="t", audience="staff", title="A", body="changed", dedup_key="k:1", sim_at=now.utc)
+    assert not c3 and n3.body == "changed" and n3.read_at is None
+
+
+def test_retry_with_backoff_then_undelivered_without_clients(day, db):
+    now = sim_now(db)
+    n, _ = notify(db, kind="t", audience="transfer", title="T", body="b", dedup_key="k:retry", sim_at=now.utc)
+    n.max_attempts = 3
+    for _ in range(3):
+        n.next_attempt_at = utcnow()
+        dispatch_pending(db)
+    assert n.status == "undelivered" and n.attempts == 3 and "no connected" in n.last_error
+
+
+def test_audience_filtering_and_read_state(day, api):
+    coord = api("coordinator.b", "GET", "notifications?limit=200").json()
+    assert set(coord["audiences"]) == {"transfer"}
+    assert all(n["audience"] == "transfer" for n in coord["items"])
+    staff = api("radtech", "GET", "notifications?limit=1").json()
+    if staff["items"]:
+        nid = staff["items"][0]["id"]
+        assert api("radtech", "POST", f"notifications/{nid}/read").json()["read_at"] is not None
+        assert api("coordinator.b", "POST", f"notifications/{nid}/read").status_code in (403, 200)
+    r = api("nurse", "POST", "notifications/read-all").json()
+    assert r["marked"] >= 0
+    assert api("nurse", "GET", "notifications?unread=true").json()["unread"] == 0
+
+
+def test_websocket_requires_token(client, engine):
+    with pytest.raises(WebSocketDisconnect) as exc:
+        with client.websocket_connect("/ws/operations") as ws:
+            ws.receive_json()
+    assert exc.value.code == 4401
+
+
+def test_websocket_snapshot_and_live_events(day, client, tokens, api):
+    token = tokens["radtech"]["Authorization"].split()[1]
+    with client.websocket_connect(f"/ws/operations?token={token}") as ws:
+        hello = ws.receive_json()
+        assert hello["type"] == "hello" and "staff" in hello["data"]["audiences"]
+        snap = ws.receive_json()
+        assert snap["type"] == "snapshot" and len(snap["data"]["machines"]) == 2
+        ws.send_json({"type": "ping"})
+        assert ws.receive_json()["type"] == "pong"
+        r = api("er.staff", "POST", "emergencies", json={"emergency_type": "pulmonary_embolism"})
+        assert r.status_code == 201
+        seen = set()
+        for _ in range(40):
+            msg = ws.receive_json()
+            seen.add(msg["type"])
+            if "emergency.proposed" in seen and "event" in seen:
+                break
+        assert {"emergency.proposed", "event"} <= seen, seen
+        api("admin", "POST", "simulation/advance", json={"minutes": 1})  # dispatch delivers to connected staff
+        for _ in range(60):
+            msg = ws.receive_json()
+            if msg["type"] == "notification":
+                assert msg["data"]["audience"] in hello["data"]["audiences"]
+                break
+        else:
+            pytest.fail("no notification delivered over WebSocket")
