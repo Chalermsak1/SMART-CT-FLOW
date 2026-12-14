@@ -104,7 +104,7 @@ TAGS = [
 
 app = FastAPI(title="Smart CT Flow API", version="1.0.0", lifespan=lifespan, openapi_tags=TAGS,
               description=f"AI-powered CT queue orchestration (2 CT machines).\n\n**{DISCLAIMER}**\n\n"
-                          "Real-time updates: WebSocket `/ws/operations?token=<JWT>`.",
+                          "Real-time updates: WebSocket `/ws/operations`; send `{\"type\":\"auth\",\"token\":\"<JWT>\"}` as the first message (tokens in the URL are refused).",
               swagger_ui_parameters={"persistAuthorization": True})
 app.add_middleware(CORSMiddleware, allow_origins=get_settings().cors_origins, allow_credentials=True,
                    allow_methods=["*"], allow_headers=["*"], expose_headers=["X-Request-ID"])

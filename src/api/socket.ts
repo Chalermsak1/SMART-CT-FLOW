@@ -1,4 +1,5 @@
 // Reconnecting WebSocket for /ws/operations with exponential backoff + jitter and keep-alive pings.
+// The JWT is sent as the first message, never in the URL (URLs end up in server and proxy access logs).
 import { API_BASE } from './client';
 import type { WsMessage } from './types';
 
@@ -9,11 +10,10 @@ export interface OperationsSocket {
   send: (msg: unknown) => void;
 }
 
-export function wsUrl(token: string): string {
+export function wsUrl(): string {
   const base = API_BASE || window.location.origin;
   const u = new URL('/ws/operations', base);
   u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:';
-  u.searchParams.set('token', token);
   return u.toString();
 }
 
@@ -44,23 +44,29 @@ export function connectOperations(
     }
     onStatus(attempt === 0 ? 'connecting' : 'reconnecting', attempt);
     try {
-      ws = new WebSocket(wsUrl(token));
+      ws = new WebSocket(wsUrl());
     } catch {
       schedule();
       return;
     }
     ws.onopen = () => {
-      attempt = 0;
-      onStatus('open', 0);
-      window.clearInterval(pingTimer);
-      pingTimer = window.setInterval(() => ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ type: 'ping' })), 25_000);
+      ws?.send(JSON.stringify({ type: 'auth', token }));
     };
     ws.onmessage = (ev) => {
+      let msg: WsMessage;
       try {
-        onMessage(JSON.parse(ev.data as string) as WsMessage);
+        msg = JSON.parse(ev.data as string) as WsMessage;
       } catch {
-        /* ignore malformed frames */
+        return; /* ignore malformed frames */
       }
+      if (msg.type === 'hello') {
+        // authenticated: only now is the channel live
+        attempt = 0;
+        onStatus('open', 0);
+        window.clearInterval(pingTimer);
+        pingTimer = window.setInterval(() => ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ type: 'ping' })), 25_000);
+      }
+      onMessage(msg);
     };
     ws.onclose = (ev) => {
       window.clearInterval(pingTimer);

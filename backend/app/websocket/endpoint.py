@@ -21,30 +21,52 @@ from app.websocket.hub import Connection, hub
 router = APIRouter()
 
 
+AUTH_TIMEOUT_S = 5.0
+
+
+def _user_from_token(token: object) -> User | None:
+    if not isinstance(token, str) or not token:
+        return None
+    try:
+        payload = decode_token(token)
+        with SessionLocal() as db:
+            user = db.get(User, int(payload["sub"]))
+            if user is None or not user.is_active:
+                return None
+            db.expunge(user)
+            return user
+    except (jwt.PyJWTError, KeyError, ValueError):
+        return None
+
+
 @router.websocket("/ws/operations")
-async def operations(ws: WebSocket, token: str | None = None, topics: str | None = None) -> None:
-    """Query params: ``token`` (JWT, required unless SMARTCT_WS_REQUIRE_AUTH=false), ``topics`` (comma list).
+async def operations(ws: WebSocket, topics: str | None = None) -> None:
+    """Authenticate with the FIRST message: ``{"type":"auth","token":"<JWT>"}`` (within 5 s).
+
+    Tokens are never accepted in the URL (``?token=`` is refused with close code 4400) because URLs are written
+    to access logs. Missing/invalid authentication closes with 4401 (unless SMARTCT_WS_REQUIRE_AUTH=false, which
+    allows anonymous public updates). Query param ``topics`` (comma list) is optional.
 
     Server -> client messages: ``hello``, ``snapshot``, ``event``, ``notification``, ``schedule.*``,
-    ``emergency.*``, ``transfer.*``, ``machine.*``, ``pong``. Client -> server: ``{"type":"ping"}``,
-    ``{"type":"subscribe","topics":[...]}``, ``{"type":"snapshot"}``.
+    ``emergency.*``, ``transfer.*``, ``machine.*``, ``pong``. Client -> server: ``{"type":"auth"}`` (first),
+    ``{"type":"ping"}``, ``{"type":"subscribe","topics":[...]}``, ``{"type":"snapshot"}``.
     """
+    if "token" in ws.query_params:
+        await ws.close(code=4400, reason="send the token in the first message, never in the URL")
+        return
+    await ws.accept()
     user = None
-    if token:
-        try:
-            payload = decode_token(token)
-            with SessionLocal() as db:
-                user = db.get(User, int(payload["sub"]))
-                if user is not None and not user.is_active:
-                    user = None
-                if user is not None:
-                    db.expunge(user)
-        except (jwt.PyJWTError, KeyError, ValueError):
-            user = None
+    try:
+        first = json.loads(await asyncio.wait_for(ws.receive_text(), timeout=AUTH_TIMEOUT_S))
+        if isinstance(first, dict) and first.get("type") == "auth":
+            user = _user_from_token(first.get("token"))
+    except (asyncio.TimeoutError, ValueError, TypeError):
+        user = None
+    except WebSocketDisconnect:
+        return
     if user is None and get_settings().ws_require_auth:
         await ws.close(code=4401, reason="authentication required")
         return
-    await ws.accept()
     conn = Connection(ws=ws, user_id=user.id if user else None, role=user.role if user else None,
                       audiences=audiences_for(user.role) if user else {"public"},
                       topics=set(topics.split(",")) if topics else {"*"})

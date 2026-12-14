@@ -43,16 +43,38 @@ def test_audience_filtering_and_read_state(day, api):
     assert api("nurse", "GET", "notifications?unread=true").json()["unread"] == 0
 
 
-def test_websocket_requires_token(client, engine):
+def _close_code(ws) -> int:
     with pytest.raises(WebSocketDisconnect) as exc:
-        with client.websocket_connect("/ws/operations") as ws:
+        for _ in range(5):
             ws.receive_json()
-    assert exc.value.code == 4401
+    return exc.value.code
+
+
+def test_websocket_requires_auth_message_first(client, engine):
+    with client.websocket_connect("/ws/operations") as ws:
+        ws.send_json({"type": "ping"})  # anything but an auth message
+        assert _close_code(ws) == 4401
+
+
+def test_websocket_rejects_invalid_token(client, engine):
+    with client.websocket_connect("/ws/operations") as ws:
+        ws.send_json({"type": "auth", "token": "not-a-jwt"})
+        assert _close_code(ws) == 4401
+
+
+def test_websocket_refuses_token_in_url(client, engine, tokens):
+    """Tokens in the URL end up in access logs (uvicorn, nginx, proxies): refuse them outright."""
+    token = tokens["radtech"]["Authorization"].split()[1]
+    with pytest.raises(WebSocketDisconnect) as exc:
+        with client.websocket_connect(f"/ws/operations?token={token}") as ws:
+            ws.receive_json()
+    assert exc.value.code == 4400
 
 
 def test_websocket_snapshot_and_live_events(day, client, tokens, api):
     token = tokens["radtech"]["Authorization"].split()[1]
-    with client.websocket_connect(f"/ws/operations?token={token}") as ws:
+    with client.websocket_connect("/ws/operations") as ws:
+        ws.send_json({"type": "auth", "token": token})
         hello = ws.receive_json()
         assert hello["type"] == "hello" and "staff" in hello["data"]["audiences"]
         snap = ws.receive_json()
