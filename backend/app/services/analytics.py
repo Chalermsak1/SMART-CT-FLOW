@@ -60,22 +60,28 @@ def process_mining(exams: list[ExaminationOrder], now: SimNow, *, window_min: fl
             n += 1
         for k, v in d.items():
             rows[k].append(v)
-    stages = []
-    for s in STAGES:
-        vals = np.array(rows[s["id"]]) if rows[s["id"]] else None
+    stages, bottleneck = score_stages(rows, STAGES)
+    return {"patients": n, "stages": stages, "bottleneck": bottleneck, "window_min": window_min, "category": category}
+
+
+def score_stages(rows: dict[str, list[float]], stages: list[dict]) -> tuple[list[dict], str | None]:
+    """Duration statistics per stage against its target; the worst stage over target is the bottleneck.
+    Score = max(mean / target, 0.75 · P90 / target). Shared by live process mining and imported event logs."""
+    out = []
+    for s in stages:
+        vals = np.array(rows[s["id"]]) if rows.get(s["id"]) else None
         if vals is None:
-            stages.append({**s, "n": 0, "mean": None, "p50": None, "p90": None, "score": 0.0, "bottleneck": False})
+            out.append({**s, "n": 0, "mean": None, "p50": None, "p90": None, "score": 0.0, "bottleneck": False})
             continue
         mean, p90 = float(vals.mean()), float(np.percentile(vals, 90))
         score = max(mean / s["target"], 0.75 * p90 / s["target"])
-        stages.append({**s, "n": int(len(vals)), "mean": round(mean, 2), "p50": round(float(np.median(vals)), 2),
-                       "p90": round(p90, 2), "score": round(score, 3), "bottleneck": False})
-    scored = [s for s in stages if s["n"] > 0]
+        out.append({**s, "n": int(len(vals)), "mean": round(mean, 2), "p50": round(float(np.median(vals)), 2),
+                    "p90": round(p90, 2), "score": round(score, 3), "bottleneck": False})
+    scored = [s for s in out if s["n"] > 0]
     top = max(scored, key=lambda s: s["score"]) if scored else None
     if top and top["score"] > 1.0:
         top["bottleneck"] = True
-    return {"patients": n, "stages": stages, "bottleneck": top["id"] if top and top["bottleneck"] else None,
-            "window_min": window_min, "category": category}
+    return out, (top["id"] if top and top["bottleneck"] else None)
 
 
 def wait_minutes(e: ExaminationOrder, now: SimNow) -> float | None:
