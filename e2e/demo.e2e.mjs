@@ -81,9 +81,16 @@ const tlNoSplit = await tl();
 const utilTxt = await kpi('CT Utilization (avg)');
 ok(reroutes(tlNoSplit) === '0', `6. Lane Splitting OFF -> re-routes ${reroutes(tlNoSplit)}; util card: ${utilTxt.slice(0, 90)}`);
 await twin.getByRole('switch').nth(1).click(); await page.waitForTimeout(250);
-const ins0 = await text(page.locator('#panel-predictor').getByText('Transfer ETA uncertainty').locator('xpath=ancestor::article[1]'));
+// The Predictor insight reflects the Twin settings: read it on its own tab (views load on first visit).
+const etaInsight = async () => {
+  await page.click('#tab-predictor');
+  const t = await text(page.locator('#panel-predictor').getByText('Transfer ETA uncertainty').locator('xpath=ancestor::article[1]'));
+  await page.click('#tab-twin'); await page.waitForTimeout(150);
+  return t;
+};
+const ins0 = await etaInsight();
 await twin.getByRole('switch').nth(2).click(); await page.waitForTimeout(250); // eta sync off
-const ins1 = await text(page.locator('#panel-predictor').getByText('Transfer ETA uncertainty').locator('xpath=ancestor::article[1]'));
+const ins1 = await etaInsight();
 const a2ct = s => (s.match(/Arrival-to-CT: (\d+) min traditional vs (\d+) min smart/) || []).slice(1).join('/');
 ok(a2ct(ins0) !== a2ct(ins1), `7. ETA Sync OFF changes transfer arrival-to-CT (trad/smart) ${a2ct(ins0)} -> ${a2ct(ins1)}`);
 // slider

@@ -18,4 +18,19 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: { proxy },
   preview: { proxy },
+  build: {
+    rolldownOptions: {
+      output: {
+        // React gets its own chunk (loaded up front); the chart library, used only by the Digital Twin, gets a
+        // separate cacheable chunk that loads with that tab. Priority keeps React out of the charts group, which
+        // would otherwise pull it in as a dependency of recharts.
+        codeSplitting: {
+          groups: [
+            { name: 'react', test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/, priority: 20 },
+            { name: 'charts', test: /node_modules[\\/](recharts|d3-[^\\/]+|victory-vendor|internmap|decimal\.js-light|es-toolkit|immer|reselect|redux|@reduxjs|react-redux|use-sync-external-store)[\\/]/, priority: 10 },
+          ],
+        },
+      },
+    },
+  },
 })
