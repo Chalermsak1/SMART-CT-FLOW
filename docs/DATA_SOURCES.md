@@ -20,7 +20,7 @@ exactly (regression-tested).
 |---|---|---|---|
 | NHAMCS 2016–2019 (CDC/NCHS) | emergency arrival time of day, weekday, type mix, ages; emergency forecast shape | profile from 7,724 adult ED CT visits (1,958 high-acuity) | `python scripts/derive_nhamcs_profile.py` |
 | OpenStreetMap + OSRM | transfer route length (detour) and free-flow speed; ETA base speed | 212 hospitals, 1,500 routed pairs | `python scripts/derive_road_profile.py --osrm-version …` |
-| Synthea + HAPI FHIR | FHIR R4 in both directions | 39/39 outbound resources with 0 validator errors; 12/12 Synthea referrals accepted, no identifier echoed | `python scripts/fhir_interop_check.py` |
+| Synthea + HAPI FHIR | FHIR R4 in both directions | outbound resources of a live day (38–39) with 0 validator errors; 12/12 Synthea referrals accepted, no identifier echoed | `python scripts/fhir_interop_check.py` |
 | 4TU "Sepsis Cases" event log | XES/CSV import for bottleneck analysis | 1,050 cases, 15,214 events, 0 skipped | `python scripts/mine_event_log.py --sepsis` |
 
 ## NHAMCS — emergency demand profile
@@ -90,7 +90,8 @@ exactly (regression-tested).
 - **Tools**: Synthea (synthetic patient generator, `master-branch-latest`, run with Java 17 in Docker, seed
   20261214, adults 25–90) and the HAPI FHIR JPA server 9.0.0 (`hapiproject/hapi`), both local.
 - **Outbound**: every resource type this API produces (CapabilityStatement, Patient, ServiceRequest, Task,
-  Encounter, Observation, AuditEvent) is sent to HAPI's `$validate`. 39 resources: **0 errors**. Warnings
+  Encounter, Observation, AuditEvent) is sent to HAPI's `$validate`: 38–39 resources per run, depending on
+  the day's state, with **0 errors** after the Task fix below. Warnings
   are best-practice notes (no narrative, no Observation performer) and code systems a stock HAPI cannot look
   up (LOINC is not loaded; `urn:smartct:*` codes are local by design).
 - **Inbound**: unmodified Synthea Patients (names, birth dates, addresses, SSN/MRN identifiers, US Core
@@ -105,6 +106,11 @@ exactly (regression-tested).
     band is now derived from the birth date on the service day; the birth date is not kept.
   - Rejected bundles were logged raw, including names and SSN. They are now logged with Patient identity
     removed.
+  - Task `lastModified` was the database's wall-clock write time while `authoredOn` was simulated time, so
+    whenever the simulation ran ahead of real time HAPI rejected the Task (invariant inv-1, lastModified ≥
+    authoredOn). An earlier run had passed only because the clocks happened to be in the other order.
+    `lastModified` is now the transfer's latest workflow event on the simulated timeline, and the in-repo
+    validator checks inv-1 too.
 - **Not covered**: real hospitals mostly exchange HL7 v2 messages and DICOM Modality Worklist / MPPS, which
   this system does not implement; no certification or conformance-testing service was used.
 

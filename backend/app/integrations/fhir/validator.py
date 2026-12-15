@@ -9,6 +9,7 @@ are reported as an R4 ``OperationOutcome``.
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from typing import Any
 
 ID_RE = re.compile(r"^[A-Za-z0-9\-\.]{1,64}$")
@@ -94,6 +95,17 @@ def _codeable(cc: Any, path: str, issues: Issues) -> None:
             issues.error(f"{path}.coding[{i}]", "Coding needs system and code", "required")
 
 
+def _instant(value: Any) -> datetime | None:
+    """A full date-time with a time zone, else None (partial dates are not comparable)."""
+    if not isinstance(value, str) or "T" not in value:
+        return None
+    try:
+        t = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t if t.tzinfo else None
+
+
 def validate_resource(res: Any, path: str | None = None, issues: Issues | None = None) -> Issues:
     issues = issues or Issues()
     if not isinstance(res, dict):
@@ -115,6 +127,11 @@ def validate_resource(res: Any, path: str | None = None, issues: Issues | None =
     for k in ("authoredOn", "effectiveDateTime", "lastModified"):
         if k in res and (not isinstance(res[k], str) or not DATETIME_RE.match(res[k])):
             issues.error(f"{path}.{k}", f"invalid dateTime '{res.get(k)}'", "value")
+    if rt == "Task":
+        authored, modified = _instant(res.get("authoredOn")), _instant(res.get("lastModified"))
+        if authored and modified and modified < authored:
+            issues.error(f"{path}.lastModified", "inv-1: lastModified must be greater than or equal to authoredOn",
+                         "invariant")
     if rt == "AuditEvent" and "recorded" in res and not (isinstance(res["recorded"], str) and INSTANT_RE.match(res["recorded"])):
         issues.error(f"{path}.recorded", "recorded must be an instant", "value")
     if rt == "Patient":

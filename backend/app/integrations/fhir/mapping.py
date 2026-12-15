@@ -95,7 +95,7 @@ def task_resource(tr: TransferCase, p: Patient, referring: Hospital | None, rece
         "businessStatus": {"text": tr.status.replace("_", " ")},
         "focus": {"reference": f"ServiceRequest/{tr.fhir_service_request_id or fhir_id('sr', tr.code)}"},
         "for": {"reference": f"Patient/{fhir_id('px', p.pseudo_id[3:])}"},
-        "authoredOn": _iso(tr.requested_at), "lastModified": _iso(tr.updated_at or tr.requested_at),
+        "authoredOn": _iso(tr.requested_at), "lastModified": _iso(_last_status_change(tr)),
         "requester": org_ref(referring), "owner": org_ref(receiving),
         "description": f"Inter-hospital transfer {tr.code} for CT (synthetic)",
     }
@@ -119,6 +119,14 @@ def encounter_resource(tr: TransferCase, p: Patient, referring: Hospital | None,
     if tr.arrived_at:
         enc["period"] = {"start": _iso(tr.arrived_at)}
     return enc
+
+
+def _last_status_change(tr: TransferCase) -> datetime:
+    """Latest workflow event on the simulated timeline (the row's updated_at is wall-clock time and would break
+    Task inv-1, lastModified >= authoredOn, whenever the simulation runs ahead of real time)."""
+    events = (tr.requested_at, tr.accepted_at, tr.patient_ready_at, tr.departed_at, tr.arrived_at, tr.ct_ready_at,
+              tr.cancelled_at)
+    return max(t for t in events if t is not None)
 
 
 def observations(p: Patient, when: datetime | None = None) -> list[dict]:

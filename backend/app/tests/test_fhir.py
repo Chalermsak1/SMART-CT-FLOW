@@ -144,3 +144,38 @@ def test_rejected_referral_is_logged_without_direct_identifiers(day, api, db):
     assert not [s for s in SECRETS if s in dumped]
     pat = next(e["resource"] for e in msg.payload["entry"] if e["resource"]["resourceType"] == "Patient")
     assert pat["gender"] == "female" and "text" not in pat  # structure kept for troubleshooting, identity removed
+
+
+def test_task_dates_share_the_simulated_timeline(day, db):
+    """FHIR Task inv-1 (lastModified >= authoredOn). Both dates must come from the simulated clock: the database's
+    wall-clock write time falls before the request whenever the simulation runs ahead of real time."""
+    from datetime import datetime, timedelta
+
+    from sqlalchemy import select
+
+    from app.core.timeutil import utcnow
+    from app.models import Hospital, TransferCase
+
+    tr = db.scalars(select(TransferCase).limit(1)).first()
+    ref, rec = db.get(Hospital, tr.referring_hospital_id), db.get(Hospital, tr.receiving_hospital_id)
+    try:
+        tr.requested_at = utcnow() + timedelta(hours=6)  # simulated day ahead of the wall clock
+        tr.accepted_at, tr.patient_ready_at = tr.requested_at + timedelta(minutes=5), None
+        tr.departed_at = tr.requested_at + timedelta(minutes=40)
+        tr.arrived_at = tr.ct_ready_at = tr.cancelled_at = None
+        task = F.task_resource(tr, tr.patient, ref, rec)
+        authored, modified = (datetime.fromisoformat(task[k]) for k in ("authoredOn", "lastModified"))
+        assert modified >= authored
+        assert modified == tr.departed_at  # the latest status change on the simulated timeline
+        assert validate_resource(task).ok
+    finally:
+        db.rollback()
+
+
+def test_validator_enforces_task_inv_1():
+    task = {"resourceType": "Task", "status": "requested", "intent": "order",
+            "authoredOn": "2026-12-15T15:00:00+07:00", "lastModified": "2026-12-15T09:00:00+07:00"}
+    out = validate_resource(task)
+    assert not out.ok and "inv-1" in operation_outcome(out)["issue"][0]["diagnostics"]
+    assert validate_resource(task | {"lastModified": "2026-12-15T08:00:00Z"}).ok  # same instant as 15:00+07:00
+    assert validate_resource(task | {"lastModified": "2026-12-15"}).ok  # partial date: not comparable, not flagged
