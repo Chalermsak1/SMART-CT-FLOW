@@ -109,3 +109,71 @@ def sample_minutes(rng: np.random.Generator, hourly: np.ndarray, window: tuple[f
     starts = np.array([segs[i][0] for i in idx])
     widths = np.array([segs[i][1] - segs[i][0] for i in idx])
     return starts + rng.random(k) * widths
+
+
+# --- Road profile: inter-hospital route detour and free-flow speed (OpenStreetMap + OSRM) ----------------------
+ROAD_SCHEMA = "smartct.road-profile/1"
+
+
+@dataclass(frozen=True)
+class RoadProfile:
+    source_id: str
+    title: str
+    detour_bands: tuple[dict, ...]  # by straight-line km
+    speed_bands: tuple[dict, ...]  # km/h by road km
+
+    @staticmethod
+    def _pick(bands: tuple[dict, ...], km: float) -> tuple[float, float]:
+        from app.datasets.roads import band_for
+
+        b = band_for(list(bands), km)
+        return float(b["lognormal"]["median"]), float(b["lognormal"]["sigma"])
+
+    def detour(self, straight_km: float) -> tuple[float, float]:
+        """(median, log-sigma) of road km / straight km."""
+        return self._pick(self.detour_bands, straight_km)
+
+    def speed_kmh(self, road_km: float) -> tuple[float, float]:
+        """(median, log-sigma) of free-flow speed in km/h."""
+        return self._pick(self.speed_bands, road_km)
+
+
+def validate_road_profile(p: dict) -> list[str]:
+    errors: list[str] = []
+    if p.get("schema") != ROAD_SCHEMA:
+        errors.append(f"schema: expected {ROAD_SCHEMA}")
+    if not (p.get("source") or {}).get("attribution"):
+        errors.append("source.attribution is required (OpenStreetMap ODbL)")
+    for key, lo, hi in (("detour_by_straight_km", 1.0, 3.0), ("speed_kmh_by_road_km", 5.0, 150.0)):
+        bands = p.get(key)
+        if not isinstance(bands, list) or not bands:
+            errors.append(f"{key}: expected a non-empty list of bands")
+            continue
+        for b in bands:
+            ln = b.get("lognormal") or {}
+            if not (isinstance(b.get("km"), list) and len(b["km"]) == 2 and lo <= float(ln.get("median", 0)) <= hi
+                    and 0 <= float(ln.get("sigma", -1)) < 1):
+                errors.append(f"{key}: malformed band {b.get('km')}")
+    return errors
+
+
+@lru_cache
+def _road_profile(name: str) -> RoadProfile | None:
+    try:
+        p = load_profile(name)
+    except (OSError, ValueError) as exc:
+        log.warning("road profile %s unavailable (%s); using built-in assumptions", name, exc)
+        return None
+    errors = validate_road_profile(p)
+    if errors:
+        log.warning("road profile %s rejected (%s); using built-in assumptions", name, "; ".join(errors))
+        return None
+    return RoadProfile(source_id=p["id"], title=p["title"], detour_bands=tuple(p["detour_by_straight_km"]),
+                       speed_bands=tuple(p["speed_kmh_by_road_km"]))
+
+
+def road_profile() -> RoadProfile | None:
+    """The active road profile, or None for the built-in assumptions (51 km/h, nearly straight routes)."""
+    if get_settings().synthetic_profile == "builtin":
+        return None
+    return _road_profile("osm_transfer_roads")

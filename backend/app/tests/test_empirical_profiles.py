@@ -103,17 +103,14 @@ def test_builtin_profile_reproduces_the_previous_generator_exactly():
         (1125.357, "stroke", "60-69", "PX-373A")]
 
 
-def test_builtin_setting_switches_the_profile_off(monkeypatch):
+def test_builtin_setting_switches_the_profiles_off(monkeypatch):
     from app.core.config import get_settings
 
-    monkeypatch.setenv("SMARTCT_SYNTHETIC_PROFILE", "builtin")
-    get_settings.cache_clear()
-    try:
-        assert E.emergency_profile() is None
-    finally:
-        monkeypatch.delenv("SMARTCT_SYNTHETIC_PROFILE")
-        get_settings.cache_clear()
-    assert E.emergency_profile() is not None
+    # flip the live settings object (clearing the settings cache would rotate the test JWT secret)
+    monkeypatch.setattr(get_settings(), "synthetic_profile", "builtin")
+    assert E.emergency_profile() is None and E.road_profile() is None
+    monkeypatch.undo()
+    assert E.emergency_profile() is not None and E.road_profile() is not None
 
 
 def test_forecast_history_has_the_profile_shape():
@@ -133,3 +130,114 @@ def test_validator_rejects_malformed_profiles():
     assert any("hourly_intensity" in e for e in E.validate_profile(bad))
     bad = {**p, "emergency": {**p["emergency"], "type_mix": {"stroke": 0.5, "alien": 0.5}}}
     assert any("type_mix" in e for e in E.validate_profile(bad))
+
+
+# --- Road profile (OpenStreetMap + OSRM): route detour and free-flow speed for transfers ------------------------
+import math  # noqa: E402
+
+from app.ai import eta as ETA  # noqa: E402
+from app.datasets import roads as R  # noqa: E402
+from app.integrations.routing import RoutingError, parse_route_response  # noqa: E402
+from app.simulation.synthetic import make_profile, make_route  # noqa: E402
+
+
+def _polyline_km(route: list[list[float]]) -> float:
+    return sum(math.dist(a, b) for a, b in zip(route, route[1:]))
+
+
+def test_road_derivation_bands_detour_and_speed():
+    pairs = [{"straight_km": 10.0, "road_km": 13.0, "duration_min": 15.0}] * 40 + \
+            [{"straight_km": 50.0, "road_km": 65.0, "duration_min": 60.0}] * 40 + \
+            [{"straight_km": 30.0, "road_km": 0.0, "duration_min": 10.0}]  # unroutable: dropped
+    p = R.derive_road_profile(pairs, region="Test", source={"url": "x"})
+    assert p["pairs"] == 80
+    short, long_ = p["detour_by_straight_km"][0], p["detour_by_straight_km"][-1]
+    assert short["p50"] == pytest.approx(1.3) and long_["p50"] == pytest.approx(1.3) and short["n"] == 40
+    speeds = {tuple(b["km"]): b["p50"] for b in p["speed_kmh_by_road_km"]}
+    assert speeds[(5.0, 25.0)] == pytest.approx(52.0) and speeds[(50.0, 100.0)] == pytest.approx(65.0)
+    assert "20-40 km (n=0)" in p["reliability"]["flagged"]  # empty band disclosed
+    few = R.derive_road_profile(pairs + [{"straight_km": 30.0, "road_km": 39.0, "duration_min": 40.0}] * 5,
+                                region="Test", source={"url": "x"})
+    assert "20-40 km (n=5)" in few["reliability"]["flagged"]  # under-sampled band disclosed
+    assert R.haversine_km((13.75, 100.50), (13.75, 100.60)) == pytest.approx(10.8, abs=0.1)
+    assert R.band_for(p["speed_kmh_by_road_km"], 300.0)["km"] == [50.0, 100.0]  # nearest band beyond range
+
+
+def test_routing_response_parsing():
+    r = parse_route_response({"code": "Ok", "routes": [{"distance": 17186.7, "duration": 1364.8}]})
+    assert r.distance_km == pytest.approx(17.1867) and r.duration_min == pytest.approx(22.7467, abs=1e-3)
+    with pytest.raises(RoutingError):
+        parse_route_response({"code": "NoRoute", "message": "Impossible route"})
+
+
+def test_committed_road_profile_is_valid_and_attributed():
+    p = E.load_profile("osm_transfer_roads")
+    assert E.validate_road_profile(p) == []
+    assert "OpenStreetMap contributors" in p["source"]["attribution"] and len(p["source"]["extract"]["sha256"]) == 64
+    assert p["source"]["extract"]["osm_data_timestamp"] and p["source"]["routing_engine_version"]  # reproducible
+    assert all(b["n"] >= p["reliability"]["min_records_per_cell"] for b in p["detour_by_straight_km"])
+
+
+def test_transfer_routes_and_speeds_follow_the_road_profile():
+    prof = E.road_profile()
+    assert prof is not None
+    a, b = (12.0, 22.0), (52.0, 50.0)  # Hospital A -> B on the synthetic map, 48.8 km apart
+    straight = math.dist(a, b)
+    detours, speeds = [], []
+    for s in range(400):
+        rng = np.random.default_rng(s)
+        route = make_route(rng, a, b)
+        assert route[0] == list(a) and route[-1] == list(b)
+        detours.append(_polyline_km(route) / straight)
+        speeds.append(make_profile(rng, detours[-1] * straight)["speed_km_per_min"] * 60)
+    want_detour, _ = prof.detour(straight)
+    assert np.median(detours) == pytest.approx(want_detour, rel=0.05)
+    want_speed, _ = prof.speed_kmh(float(np.median(detours)) * straight)
+    assert np.median(speeds) == pytest.approx(want_speed, rel=0.05)
+
+
+def test_builtin_road_model_reproduces_the_previous_generator_exactly():
+    rng = np.random.default_rng(42)
+    assert make_route(rng, (12.0, 22.0), (52.0, 50.0), profile=None) == [
+        [12.0, 22.0], [27.66, 28.01], [36.99, 43.07], [52.0, 50.0]]
+    assert make_profile(rng, 48.8, profile=None) == {
+        "speed_km_per_min": 0.9164, "segments": [[8.1, 12.52, 2.01], [31.73, 33.62, 1.76]], "events": []}
+
+
+def test_eta_base_speed_is_the_routing_estimate():
+    prof = E.road_profile()
+    assert ETA.expected_speed_km_per_min(62.0) == pytest.approx(prof.speed_kmh(62.0)[0] / 60)
+    assert ETA.expected_speed_km_per_min(62.0, profile=None) == ETA.EXPECTED_SPEED_KM_PER_MIN
+
+
+def test_eta_note_names_the_source_of_its_base_speed(monkeypatch):
+    from app.core.config import get_settings
+
+    prep = ETA.InternalPrep(5.0, 3.0, 4.0, 2.0, 2.0, False)
+
+    def note() -> str:
+        return ETA.predict_eta(now=600.0, distance_km=62.0, progress_km=0.0, departed_at=None,
+                               planned_departure=610.0, prep=prep).notes[0]
+
+    assert "routing estimate (70 km/h)" in note()
+    monkeypatch.setattr(get_settings(), "synthetic_profile", "builtin")
+    assert "assumed average (51 km/h)" in note() and "routing" not in note()
+
+
+def test_road_model_changes_only_the_transfers_not_the_rest_of_the_day(monkeypatch):
+    """Switching the road model must not reshuffle the routine patients drawn after a transfer: everything but the
+    transfer's route, distance and traffic is identical to the built-in day."""
+    from app.core.config import get_settings
+    from app.simulation.synthetic import generate_cohort
+
+    def day():
+        return [(e.patient.pseudo_id, e.protocol, e.contrast, e.priority, e.truth, e.transfer and e.transfer.request_at)
+                for e in generate_cohort(95, 20261215)]
+
+    def transfers():
+        return [(e.transfer.route, e.transfer.distance_km) for e in generate_cohort(95, 20261215) if e.transfer]
+
+    with_roads, roads_tr = day(), transfers()
+    monkeypatch.setattr(get_settings(), "synthetic_profile", "builtin")
+    assert day() == with_roads
+    assert all(r != b for r, b in zip(transfers(), roads_tr)) and len(roads_tr) > 1

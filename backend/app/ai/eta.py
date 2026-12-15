@@ -18,6 +18,24 @@ from app.core import catalog as C
 EXPECTED_SPEED_KM_PER_MIN = 0.85  # ~51 km/h average for an urgent inter-facility transfer
 TRAFFIC_ALLOWANCE_MIN_PER_KM = 0.06  # historical congestion allowance
 ARRIVAL_TO_CT_TRANSPORT_MIN = 2.0
+_ACTIVE = object()
+
+
+def expected_speed_km_per_min(distance_km: float, *, profile: object = _ACTIVE) -> float:
+    """Base speed before live GPS: the free-flow routing estimate for a route of this length (road profile from
+    OpenStreetMap + OSRM), else the built-in 51 km/h. A deployment would ask its routing engine per route."""
+    from app.simulation.empirical import road_profile
+
+    prof = road_profile() if profile is _ACTIVE else profile
+    if prof is None:
+        return EXPECTED_SPEED_KM_PER_MIN
+    return prof.speed_kmh(distance_km)[0] / 60.0
+
+
+def _base_speed_label() -> str:
+    from app.simulation.empirical import road_profile
+
+    return "routing estimate" if road_profile() is not None else "assumed average"
 
 
 def route_length(route: list[list[float]]) -> float:
@@ -98,26 +116,27 @@ def predict_eta(*, now: float, distance_km: float, progress_km: float, departed_
                 observed_speed_km_per_min: float | None = None, reported_delay_remaining_min: float = 0.0,
                 prep: InternalPrep) -> EtaPrediction:
     notes: list[str] = []
+    base, basis = expected_speed_km_per_min(distance_km), _base_speed_label()
     if arrived_at is not None:
         ready = arrived_at + prep.total
         return EtaPrediction(now, "arrived", 0.0, 0.0, arrived_at, arrived_at, arrived_at,
                              ready, ready + 1.0, ready + 2.0, prep, ["patient arrived — CT-ready from internal prep"])
     if departed_at is None:
         start = max(now, planned_departure if planned_departure is not None else now)
-        travel = distance_km / EXPECTED_SPEED_KM_PER_MIN + distance_km * TRAFFIC_ALLOWANCE_MIN_PER_KM
-        speed = EXPECTED_SPEED_KM_PER_MIN
+        travel = distance_km / base + distance_km * TRAFFIC_ALLOWANCE_MIN_PER_KM
+        speed = base
         remaining = distance_km
-        notes.append("not yet departed — ETA from planned departure and historical speed")
+        notes.append(f"not yet departed — ETA from planned departure and {basis} ({base * 60:.0f} km/h)")
         sigma = 2.0 + 0.12 * travel
         phase = "not_departed"
     else:
         remaining = max(0.0, distance_km - progress_km)
-        speed = EXPECTED_SPEED_KM_PER_MIN
+        speed = base
         if observed_speed_km_per_min is not None and observed_speed_km_per_min > 0.05:
-            # Blend live GPS speed with the historical expectation (live gets more weight close in).
+            # Blend the live (simulated GPS) speed with the base speed (live gets more weight close in).
             w = 0.6
-            speed = w * observed_speed_km_per_min + (1 - w) * EXPECTED_SPEED_KM_PER_MIN
-            notes.append(f"live speed {observed_speed_km_per_min * 60:.0f} km/h blended with historical {EXPECTED_SPEED_KM_PER_MIN * 60:.0f} km/h")
+            speed = w * observed_speed_km_per_min + (1 - w) * base
+            notes.append(f"live speed {observed_speed_km_per_min * 60:.0f} km/h blended with {basis} {base * 60:.0f} km/h")
         frac = remaining / distance_km if distance_km > 0 else 0.0
         travel = remaining / speed + remaining * TRAFFIC_ALLOWANCE_MIN_PER_KM * frac + reported_delay_remaining_min
         if reported_delay_remaining_min > 0:

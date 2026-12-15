@@ -264,7 +264,16 @@ def generate_emergencies(k: int, seed: int, *, window: tuple[float, float] = (8 
 # Transfers: synthetic route + ground-truth traffic profile
 # --------------------------------------------------------------------------------------------
 
-def make_route(rng: np.random.Generator, a: tuple[float, float], b: tuple[float, float]) -> list[list[float]]:
+def make_route(rng: np.random.Generator, a: tuple[float, float], b: tuple[float, float], *,
+               profile: object = _ACTIVE) -> list[list[float]]:
+    """Schematic route on the synthetic map. With a road profile (default) its length is the straight distance
+    times a road detour factor sampled from OpenStreetMap routing between hospitals; ``profile=None`` keeps the
+    original nearly straight route."""
+    from app.simulation.empirical import road_profile
+
+    prof = road_profile() if profile is _ACTIVE else profile
+    if prof is not None:
+        return _road_route(rng, a, b, prof)
     pts = [list(a)]
     n = int(rng.integers(3, 6))
     dx, dy = b[0] - a[0], b[1] - a[1]
@@ -276,8 +285,46 @@ def make_route(rng: np.random.Generator, a: tuple[float, float], b: tuple[float,
     return pts
 
 
-def make_profile(rng: np.random.Generator, distance: float, *, force_delay: float | None = None) -> dict:
-    speed = 0.85 * float(math.exp(rng.normal(0, 0.08)))
+def _road_route(rng: np.random.Generator, a: tuple[float, float], b: tuple[float, float], prof) -> list[list[float]]:  # noqa: ANN001
+    straight = math.dist(a, b)
+    median, sigma = prof.detour(straight)
+    target = straight * float(np.clip(median * math.exp(rng.normal(0, sigma)), 1.02, 2.2))
+    n = int(rng.integers(6, 10))
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    sign = 1.0 if rng.random() < 0.5 else -1.0
+    z = [sign * (-1) ** i * (0.5 + abs(float(rng.normal(0, 0.5)))) for i in range(1, n)]  # alternating bends
+
+    def build(k: float) -> list[list[float]]:
+        pts = [list(a)]
+        for i in range(1, n):
+            f = i / n
+            pts.append([round(a[0] + dx * f - dy * k * z[i - 1], 2), round(a[1] + dy * f + dx * k * z[i - 1], 2)])
+        return pts + [list(b)]
+
+    lo, hi = 0.0, 1.0
+    for _ in range(40):  # length grows with the bend amplitude k: bisect to the target road length
+        mid = (lo + hi) / 2
+        pts = build(mid)
+        if sum(math.dist(p, q) for p, q in zip(pts, pts[1:])) < target:
+            lo = mid
+        else:
+            hi = mid
+    return build((lo + hi) / 2)
+
+
+def make_profile(rng: np.random.Generator, distance: float, *, force_delay: float | None = None,
+                 profile: object = _ACTIVE) -> dict:
+    """Ground-truth traffic for a route of ``distance`` road km. Base speed: free-flow speed for that distance
+    from the road profile (default), else the original 51 km/h assumption. Congestion stretches and incidents
+    are synthetic either way (no traffic data)."""
+    from app.simulation.empirical import road_profile
+
+    prof = road_profile() if profile is _ACTIVE else profile
+    if prof is None:
+        speed = 0.85 * float(math.exp(rng.normal(0, 0.08)))
+    else:
+        median, sigma = prof.speed_kmh(distance)
+        speed = float(np.clip(median * math.exp(rng.normal(0, sigma)), 20.0, 110.0)) / 60.0
     segments = []
     for _ in range(int(rng.integers(1, 3))):
         start = float(rng.uniform(0.1, 0.8)) * distance
@@ -333,9 +380,20 @@ def truth_km_at(profile: dict, distance: float, elapsed: float) -> tuple[float, 
 
 def generate_transfer(rng: np.random.Generator, n: int, *, request_at: float, referring: dict | None = None,
                       force_delay: float | None = None) -> SynthTransfer:
+    from app.simulation.empirical import road_profile
+
     ref = referring or REFERRING[int(rng.integers(0, len(REFERRING)))]
-    route = make_route(rng, (ref["x"], ref["y"]), (RECEIVING["x"], RECEIVING["y"]))
-    dist = sum(math.dist(a, b) for a, b in zip(route, route[1:]))
-    profile = make_profile(rng, dist, force_delay=force_delay)
+    a, b = (ref["x"], ref["y"]), (RECEIVING["x"], RECEIVING["y"])
+    # The caller's stream always draws the built-in route and traffic, so the rest of a generated day (patients
+    # drawn after this transfer) does not depend on the road model.
+    route = make_route(rng, a, b, profile=None)
+    dist = sum(math.dist(p, q) for p, q in zip(route, route[1:]))
+    profile = make_profile(rng, dist, force_delay=force_delay, profile=None)
+    roads = road_profile()
+    if roads is not None:  # road model: redraw from this transfer's own stream (spawn does not advance `rng`)
+        own = rng.spawn(1)[0]
+        route = make_route(own, a, b, profile=roads)
+        dist = sum(math.dist(p, q) for p, q in zip(route, route[1:]))
+        profile = make_profile(own, dist, force_delay=force_delay, profile=roads)
     return SynthTransfer(code=f"TR-{n:03d}", referring_code=ref["code"], request_at=request_at,
                          planned_departure=request_at + 25.0, route=route, distance_km=round(dist, 2), profile=profile)
