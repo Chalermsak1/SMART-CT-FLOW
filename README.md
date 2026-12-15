@@ -166,6 +166,19 @@ python scripts/train_models.py --samples 6000      # train + evaluate the quanti
 python scripts/load_test.py --api http://localhost:18101 --api http://localhost:18102 --clients 200  # multi-process
 ```
 
+### Open data (realism and interoperability)
+
+The synthetic generator is shaped by aggregate statistics from public data, and the interfaces are checked
+against independent open-source tools. Details, licences and results: [`docs/DATA_SOURCES.md`](docs/DATA_SOURCES.md).
+
+```bash
+pip install -r requirements-data.txt               # offline tooling only (pandas, pyosmium)
+python scripts/derive_nhamcs_profile.py            # CDC NHAMCS 2016-2019 → emergency timing, mix, ages
+python scripts/derive_road_profile.py --osrm-version v26.11.0  # OpenStreetMap + local OSRM → detour, speed
+python scripts/fhir_interop_check.py --synthea …   # Synthea patients in, HAPI FHIR validator on everything out
+python scripts/mine_event_log.py --sepsis          # 4TU Sepsis Cases log through the XES/CSV event-log import
+```
+
 `run_scenarios.py` simulates the human approver (`--approve-after N` minutes, `-1` = never) and says so in
 the audit comment.
 
@@ -202,16 +215,21 @@ See [`backend/.env.example`](backend/.env.example). Key variables: `SMARTCT_DATA
 `SMARTCT_REDIS_URL`, `SMARTCT_JWT_SECRET`, `SMARTCT_DEMO_PASSWORD`, `SMARTCT_CORS_ORIGINS`,
 `SMARTCT_SIM_SPEED`, `SMARTCT_SIM_AUTOSTART`, `SMARTCT_OPTIMIZER_TIME_LIMIT_S`, `SMARTCT_PLANNING_QUANTILE`,
 `SMARTCT_OPTIMIZER_DETERMINISTIC` (same input → same plan under any CPU load; on by default only in the test
-environment), and for Docker builds `SMARTCT_ML_EXTRAS=true` (LightGBM + CatBoost).
+environment), `SMARTCT_SYNTHETIC_PROFILE` (`empirical`, the default, uses the public-data profiles;
+`builtin` restores the original hand-set generator exactly), and for Docker builds `SMARTCT_ML_EXTRAS=true`
+(LightGBM + CatBoost).
 
 ## Known limitations
 
 - Synthetic data and a simulated clock throughout; models are trained and evaluated on synthetic data
-  only. After calibration, coverage on synthetic data is near nominal: trained models 0.80–0.81 (P80) and
+  only. Emergency timing, mix and ages follow US emergency-department statistics (NHAMCS) and transfer
+  routes follow OpenStreetMap road routing in one example region; neither is the deploying hospital's own
+  data, and there is no traffic data (congestion and incidents are synthetic). After calibration, coverage on synthetic data is near nominal: trained models 0.80–0.81 (P80) and
   0.90–0.91 (P90) on 3,000 fresh samples; the live baseline 76–80% / 90–95% over full simulated days. Real
   data could behave differently — watch *Prediction accuracy* (`GET /api/v1/ai/accuracy`).
-- FHIR R4 support is a mock adapter (resource shapes + validation), not a certified interface; no real
-  HIS/RIS/PACS, GPS or traffic integration exists.
+- FHIR R4 support is a mock adapter, not a certified interface. Its resources pass the HAPI FHIR R4
+  validator with no errors and it accepts Synthea-generated patients, but no real HIS/RIS/PACS, HL7 v2,
+  DICOM worklist/MPPS, GPS or traffic integration exists.
 - CP-SAT runs with a few-second budget and a rolling window (24 jobs) plus a greedy tail; results are
   good but not proven optimal. With a wall-clock budget (the default outside tests) two runs on the same
   input can return different, equally valid plans under different CPU load; set

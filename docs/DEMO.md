@@ -1,8 +1,9 @@
 # Smart CT Flow — demo runbook
 
 Step-by-step walkthroughs for showing the prototype end to end. Everything is **synthetic and pseudonymised**:
-no real patients, hospitals, GPS, traffic data or hospital systems. The app is a prototype, not a
-clinically validated medical device. Clinical priorities and schedule changes are decided by authorised
+no real patients, hospitals, GPS, traffic data or hospital systems. The generator's shapes (emergency
+arrival times, case mix, ages; transfer road length and speed) come from public aggregate statistics, see
+[DATA_SOURCES.md](DATA_SOURCES.md). The app is a prototype, not a clinically validated medical device. Clinical priorities and schedule changes are decided by authorised
 staff; the system proposes and the people approve.
 
 ## 1. Start it
@@ -64,7 +65,9 @@ the same day.
    fill in protocol, urgency, mobility, departure and a synthetic clinical summary, and **Send referral**.
 2. Sign in as `coordinator.b` (receiving hospital B): select the new transfer and press **Accept transfer**,
    **Patient ready**, **Ambulance departed**. **Report +10 min delay** recalculates ETA and CT-ready.
-   The ambulance position, ETA and route are simulated (no GPS).
+   The ambulance position, ETA and route are simulated (no GPS). Route length and free-flow speed follow
+   OpenStreetMap road routing between real hospitals in one example region; congestion and incidents are
+   synthetic.
 
 ### F. Shadow Mode (never commits)
 1. Open **Digital Twin** and scroll to **Shadow Mode** (needs a signed-in role with `operations:read`; running
@@ -111,6 +114,15 @@ E2E_BASE=http://localhost:5174/ npm run e2e:demo      # the 14 offline-demo acce
 
 `e2e:backend` resets the server to the `normal` scenario first, so do not run it against a server someone
 is using.
+
+Interoperability against independent tools (local Docker; details and results in
+[DATA_SOURCES.md](DATA_SOURCES.md)):
+
+```bash
+docker run -d --rm --name smartct-hapi -p 127.0.0.1:18090:8080 hapiproject/hapi:latest
+cd backend && python scripts/fhir_interop_check.py --api http://localhost:8000 --synthea <synthea fhir/ folder>
+python scripts/mine_event_log.py --sepsis      # real anonymised event log through the XES import
+```
 
 ## 4. Accessibility: what still needs a person
 
