@@ -90,3 +90,21 @@ def api(client, tokens):
         return client.request(method, path if path.startswith("/") else f"/api/v1/{path}", headers=headers, **kw)
 
     return call
+
+
+@pytest.fixture()
+def dicom_gateway(engine):
+    """The DICOM gateway listening on a free local port, registered as the process-wide gateway."""
+    import socket
+
+    from app.integrations.dicom import server
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    gw = server.DicomGateway(ae_title="SMARTCT", host="127.0.0.1", port=port, allowed_calling_aets={"CT1", "CT2"})
+    gw.start()
+    server.gateway = gw
+    yield gw
+    gw.stop()
+    server.gateway = None

@@ -31,15 +31,16 @@ from app.core import catalog as C
 from app.core.config import get_settings
 from app.core.timeutil import clock, utcnow
 from app.models import (
-    CTMachine, EmergencyCase, ExaminationOrder, QueueEntry, ScanSession, SimState, SimTruth, TransferCase,
+    CTMachine, ExaminationOrder, QueueEntry, ScanSession, SimState, SimTruth, TransferCase,
 )
 from app.scheduler.state import machine_specs
 from app.services import transfers as T
 from app.services.clock import SimNow
 from app.services.events import emit, log_event
 from app.services.notifications import dispatch_pending, notify
-from app.services.predictions import close_actual, emergency_types, iv_in_room_required, predict_exam, record
+from app.services.predictions import emergency_types, iv_in_room_required, predict_exam, record
 from app.services.queue import project_queue, snapshot
+from app.services.sessions import close_session, mark_scan_started
 from app.simulation.synthetic import Truth
 
 DAY_END_MIN = 24 * 60 - 1  # 23:59 hospital time: the simulated day stops here
@@ -240,6 +241,14 @@ class Engine:
         spec = ctx.specs[m.id]
         free_t = t0
         for _ in range(12):  # bounded: several short exams may complete within one step
+            if sess is not None and sess.source == "modality":
+                # Scanner-driven (MPPS): only the scanner starts and ends a scan; the room closes after the
+                # estimated turnover once the scanner has reported COMPLETED.
+                room_out = self._close_after_turnover(db, m, sess, by_id, ets, queue, now, t1)
+                if room_out is None:
+                    break
+                sess, free_t = None, room_out
+                continue
             if sess is not None:
                 ex = by_id.get(sess.exam_id) or db.get(ExaminationOrder, sess.exam_id)
                 tr = ctx.truth.get(ex.id)
@@ -251,51 +260,19 @@ class Engine:
                 scan_end = scan_start + occ["scan"]
                 room_out = scan_end + occ["turnover"]
                 if ex.status == "in_room" and scan_start <= t1:
-                    ex.status, ex.scan_start_at, sess.scan_start_at = "scanning", now.at(scan_start), now.at(scan_start)
-                    if ex.is_emergency:
-                        case = db.scalars(select(EmergencyCase).where(EmergencyCase.exam_id == ex.id)).first()
-                        if case is not None:
-                            case.status = "in_scan"
-                            case.actual_door_to_ct = round(scan_start - now.minutes(case.door_at), 2)
-                            log_event(db, day=now.day, sim_at=now.at(scan_start), kind="emergency.scan_started",
-                                      category="emergency", machine_id=m.id, exam_id=ex.id,
-                                      message=f"{case.code} scan started on {m.id} — door-to-CT {case.actual_door_to_ct:.1f} min")
+                    mark_scan_started(db, ex, sess, now=now, at=scan_start, machine_id=m.id)
                 if ex.status == "scanning" and scan_end <= t1:
                     ex.status, ex.scan_end_at, sess.scan_end_at = "turnover", now.at(scan_end), now.at(scan_end)
                 if room_out <= t1:
-                    ex.status, ex.room_out_at = "completed", now.at(room_out)
-                    ex.actual_room_min = round(room_out - room_in, 3)
-                    sess.status, sess.room_out_at = "completed", now.at(room_out)
-                    sess.positioning_min, sess.setup_min = round(occ["positioning"], 3), round(occ["setup"], 3)
-                    sess.scan_min, sess.turnover_min = round(occ["scan"], 3), round(occ["turnover"], 3)
-                    sess.total_room_min = ex.actual_room_min
-                    for q in queue:
-                        if q.exam_id == ex.id:
-                            q.status = "done"
-                    qe = db.scalars(select(QueueEntry).where(QueueEntry.exam_id == ex.id)).first()
-                    if qe is not None:
-                        qe.status = "done"
-                    close_actual(db, ex.id, ex.actual_room_min)
-                    log_event(db, day=now.day, sim_at=now.at(scan_end), kind="queue.scan_complete", category="queue",
-                              machine_id=m.id, exam_id=ex.id,
-                              message=f"{ex.patient.pseudo_id} scan complete on {m.id} ({occ['scan']:.1f} min scan, "
-                                      f"{ex.actual_room_min:.0f} min room)")
-                    if ex.is_emergency:
-                        case = db.scalars(select(EmergencyCase).where(EmergencyCase.exam_id == ex.id)).first()
-                        if case is not None:
-                            case.status = "completed"
-                    if ex.category == "TRANSFER":
-                        trc = db.scalars(select(TransferCase).where(TransferCase.exam_id == ex.id)).first()
-                        if trc is not None and trc.status == "ct_ready":
-                            trc.status = "scanned"
-                    db.flush()
+                    close_session(db, ex, sess, now=now, machine_id=m.id, room_in=room_in, scan_end=scan_end,
+                                  room_out=room_out, phases=occ, queue=queue)
                     sess = None
                     free_t = room_out
                     continue
                 break
             # room free -------------------------------------------------------------------------
-            if m.status != "available":
-                break
+            if m.status != "available" or m.progress_source == "modality":
+                break  # a scanner-driven room is started by its scanner (MPPS), never by the simulation
             tau = max(t0, free_t)
             mine = [q for q in queue if q.machine_id == m.id and q.status == "waiting" and q.exam_id in by_id]
             pending_em = [q for q in mine if by_id[q.exam_id].is_emergency and by_id[q.exam_id].status != "ready"]
@@ -313,6 +290,23 @@ class Engine:
                 if start_at + (ex.est_p50 or 10.0) > r_e:
                     break  # reservation hold for the approved emergency
             sess = self._start(db, ctx, st, m, q, ex, ets, now, start_at, lane)
+
+    @staticmethod
+    def _close_after_turnover(db: Session, m: CTMachine, sess: ScanSession, by_id: dict[int, ExaminationOrder],
+                              ets: dict, queue: list[QueueEntry], now: SimNow, t1: float) -> float | None:
+        ex = by_id.get(sess.exam_id) or db.get(ExaminationOrder, sess.exam_id)
+        if ex.status != "turnover" or sess.scan_end_at is None:
+            return None  # the scanner has not reported the end of the scan
+        turnover = predict_exam(ex, ex.patient, m.id, ets.get(ex.id)).phases.get("turnover", {}).get("p50", 2.5)
+        scan_end = now.minutes(sess.scan_end_at)
+        room_out = scan_end + turnover
+        if room_out > t1:
+            return None
+        close_session(db, ex, sess, now=now, machine_id=m.id, room_in=now.minutes(sess.room_in_at),
+                      scan_end=scan_end, room_out=room_out, queue=queue, note=" · scanner MPPS, turnover estimated",
+                      phases={"positioning": None, "setup": None, "turnover": turnover,
+                              "scan": scan_end - now.minutes(sess.scan_start_at)})
+        return room_out
 
     @staticmethod
     def _predicted_ready(ex: ExaminationOrder, now: SimNow, t1: float) -> float:

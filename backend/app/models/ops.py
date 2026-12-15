@@ -157,7 +157,7 @@ class SimState(Base):
 
 
 class IntegrationMessage(Base):
-    """FHIR messages exchanged between the simulated hospitals (mock network)."""
+    """Integration messages: FHIR between the simulated hospitals (mock network) and DICOM from CT scanners."""
 
     __tablename__ = "integration_messages"
     __table_args__ = (CheckConstraint("direction in ('inbound','outbound')", name="direction"),)

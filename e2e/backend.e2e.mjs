@@ -166,14 +166,14 @@ await step(page, 'version-history-rollback', async () => {
 });
 
 await step(page, 'notifications', async () => {
-  await page.getByRole('button', { name: /Notifications, \d+ unread/ }).click();
+  await page.getByRole('button', { name: /Notifications, (\d+|99\+) unread/ }).click();
   const nd = page.getByRole('dialog', { name: 'Notifications' });
   await nd.waitFor();
   await page.waitForTimeout(800);
   ok((await nd.locator('li').count()) > 0, 'notification list populated');
   await nd.getByRole('button', { name: 'Mark all read' }).click().catch(() => {});
   await page.waitForTimeout(800);
-  ok(/Notifications, 0 unread/.test(await page.getByRole('button', { name: /Notifications, \d+ unread/ }).getAttribute('aria-label')), 'mark all read → 0 unread');
+  ok(/Notifications, 0 unread/.test(await page.getByRole('button', { name: /Notifications, (\d+|99\+) unread/ }).getAttribute('aria-label')), 'mark all read → 0 unread');
   await page.keyboard.press('Escape');
   await page.screenshot({ path: `${OUT}/backend-live.png`, fullPage: true });
 });

@@ -16,7 +16,9 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.fhir.router import router as fhir_router
 from app.api.v1 import ai, analytics, audit, auth, emergencies, machines, notifications, patients, scheduler, shadow
+from app.api.v1 import dicom as dicom_api
 from app.api.v1 import simulation, transfers
+from app.integrations.dicom import server as dicom
 from app.core.config import get_settings
 from app.core.errors import DomainError
 from app.database.session import SessionLocal, get_engine
@@ -36,13 +38,13 @@ DISCLAIMER = ("Prototype using synthetic, pseudonymised data only. Not a clinica
 
 def init_database() -> None:
     """Create the schema (SQLite dev/test) and load reference + synthetic day if the DB is empty."""
-    from app.database.base import Base
+    from app.database.migrate import upgrade_schema
     from app.simulation.scenarios import reset_day, seed_reference
 
     s = get_settings()
     eng = get_engine()
     if eng.dialect.name == "sqlite" or s.environment != "production":
-        Base.metadata.create_all(eng)  # Postgres in production: run `alembic upgrade head`
+        upgrade_schema(eng)  # Postgres in production: run `alembic upgrade head`
     with SessionLocal() as db:
         seed_reference(db)
         db.commit()
@@ -83,9 +85,11 @@ async def lifespan(app: FastAPI):  # noqa: ANN201
     init_database()
     if s.environment != "test":
         engine.start()
+    dicom.start_from_settings()
     try:
         yield
     finally:
+        dicom.stop()
         await engine.stop()
         await hub.stop()
 
@@ -100,6 +104,7 @@ TAGS = [
     {"name": "ai", "description": "Duration / ETA prediction, emergency demand forecast, model training."},
     {"name": "shadow", "description": "Shadow Mode — compare AI schedules with operations; never commits."},
     {"name": "fhir (mock)", "description": "FHIR R4-shaped mock adapter (structural validation, mapping)."},
+    {"name": "dicom", "description": "CT scanner integration: Modality Worklist and MPPS gateway status (DICOM)."},
 ]
 
 app = FastAPI(title="Smart CT Flow API", version="1.0.0", lifespan=lifespan, openapi_tags=TAGS,
@@ -174,7 +179,8 @@ async def value_error(_: Request, exc: ValueError) -> JSONResponse:
 
 
 for r in (auth.router, patients.router, machines.router, scheduler.router, emergencies.router, transfers.router,
-          ai.router, notifications.router, analytics.router, shadow.router, simulation.router, audit.router):
+          ai.router, notifications.router, analytics.router, shadow.router, simulation.router, audit.router,
+          dicom_api.router):
     app.include_router(r, prefix=API)
 app.include_router(fhir_router)
 app.include_router(ws_router)

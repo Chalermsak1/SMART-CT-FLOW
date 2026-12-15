@@ -106,6 +106,21 @@ export interface MachineSnapshot {
   available_p90: number;
   speed_factor: number;
   icu_capable: boolean;
+  /** DICOM: the room's station AE title and whether its scanner (MPPS) or the simulation drives it. */
+  scanner?: ScannerInfo;
+}
+
+export interface ScannerInfo {
+  ae_title: string;
+  progress_source: 'simulation' | 'modality';
+  unscheduled_in_progress: boolean;
+}
+
+/** The DICOM gateway (Modality Worklist + MPPS) as the live snapshot reports it. */
+export interface DicomGatewayInfo {
+  listening: boolean;
+  ae_title: string;
+  port: number;
 }
 
 export interface HospitalRef {
@@ -278,6 +293,7 @@ export interface Snapshot {
   kpis: Kpis;
   events: OpEvent[];
   notifications: { unread_by_audience: Record<string, number> };
+  dicom?: DicomGatewayInfo;
 }
 
 export interface PlanChanges {

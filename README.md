@@ -9,7 +9,9 @@ inter-hospital transfer tracking, and Shadow Mode.
 > synthetic and pseudonymised. Clinical priorities and every schedule change must be set or approved
 > by authorised staff. There is **no** real GPS, hospital information system (HIS), traffic feed or
 > certified HL7 FHIR integration: the FHIR R4 endpoints are a mock adapter that produces FHIR-shaped
-> resources for demonstration. This prototype is not clinically validated.
+> resources for demonstration. The DICOM worklist / MPPS gateway speaks standard DICOM and was tested with
+> the dcm4che, dcmtk and pynetdicom toolkits, **not with a real CT scanner**. This prototype is not
+> clinically validated.
 
 ```
  Browser (React + TS + Vite)                     FastAPI backend (Python 3.12)
@@ -20,6 +22,7 @@ inter-hospital transfer tracking, and Shadow Mode.
  │ offline demo: in-browser DES │                 │ immutable schedule versions + approval          │
  └──────────────────────────────┘                 │ ETA / duration models · forecast · batching     │
                                                   │ transfers + FHIR R4 mock adapter · Shadow Mode  │
+ CT console (DICOM) ── MWL C-FIND, MPPS ────────▶ │ DICOM gateway: Modality Worklist + MPPS (SCP)   │
                                                   └──────────────┬───────────────┬────────────────┘
                                                         PostgreSQL / SQLite    Redis (optional fan-out)
 ```
@@ -134,9 +137,15 @@ Buttons a role may not use are disabled with an explanation; the server enforces
   pre-registration, CT buffer reservation, ETA/CT-ready recalculation on traffic reports; FHIR R4-shaped
   `ServiceRequest`, `Task`, `Patient`, `Encounter`, `Observation`, `AuditEvent`, transaction-bundle intake
   and `$validate` (mock adapter — not a certified integration).
+- **CT scanners over DICOM.** Optional gateway (pynetdicom) serving the Modality Worklist (C-FIND) and
+  Modality Performed Procedure Step (N-CREATE / N-SET). Any room can be handed from the simulation to its
+  scanner: the console's worklist is the approved schedule only, and MPPS IN PROGRESS / COMPLETED /
+  DISCONTINUED drive the room, with the active scan locked like any other. Unscheduled scans keep the room busy
+  and alert staff; discontinued scans go back to staff. Tested with dcm4che, dcmtk and pynetdicom, not with a
+  real scanner. See [`docs/DICOM.md`](docs/DICOM.md).
 - **Shadow Mode.** Runs the optimiser or a full-day replay beside operations on a read-only session guard
   (any write raises); compares outcomes; never commits a schedule.
-- **Platform.** 80 REST operations under `/api/v1`, 9 FHIR R4 operations and `/health`; WebSocket
+- **Platform.** 83 REST operations under `/api/v1`, 9 FHIR R4 operations and `/health`; WebSocket
   `/ws/operations` (JWT in the first message — never in the URL, topics, ping/pong), JWT + 7-role RBAC, audit trail (incl. denied attempts),
   idempotency keys, login rate limiting, request IDs, security headers, Alembic migrations
   (PostgreSQL; SQLite fallback), Redis pub/sub fan-out when configured (with per-process client presence,
@@ -177,6 +186,7 @@ python scripts/derive_nhamcs_profile.py            # CDC NHAMCS 2016-2019 → em
 python scripts/derive_road_profile.py --osrm-version v26.11.0  # OpenStreetMap + local OSRM → detour, speed
 python scripts/fhir_interop_check.py --synthea …   # Synthea patients in, HAPI FHIR validator on everything out
 python scripts/mine_event_log.py --sepsis          # 4TU Sepsis Cases log through the XES/CSV event-log import
+python scripts/dicom_interop_check.py --api …      # dcm4che + dcmtk against the DICOM gateway (docs/DICOM.md)
 ```
 
 `run_scenarios.py` simulates the human approver (`--approve-after N` minutes, `-1` = never) and says so in
@@ -191,7 +201,9 @@ cd backend && SMARTCT_ENVIRONMENT=test .venv/bin/python -m pytest -q
 Covers queue allocation, Case 1 / Case 2 routing, CP-SAT vs. greedy under short time limits, active-scan
 protection, immutable versions / approval / rollback / idempotency, re-planning of emergency and transfer
 proposals invalidated by another approval, RBAC and API security, predictions and calibration, notifications + WebSocket, FHIR, Shadow
-Mode isolation (table fingerprints unchanged), transfers, scenarios, and 95 / 120 / 200-patient scale runs.
+Mode isolation (table fingerprints unchanged), transfers, scenarios, 95 / 120 / 200-patient scale runs, the
+DICOM worklist / MPPS workflow (including real DICOM associations over TCP) and schema upgrades of an existing
+database.
 
 Frontend: `npm test` (Vitest + Testing Library: WebSocket client, approval/rollback, Shadow Mode,
 downtime, priority and transfer controls, accuracy card, tab loading, chart data vs. simulation),
@@ -215,7 +227,7 @@ See [`backend/.env.example`](backend/.env.example). Key variables: `SMARTCT_DATA
 `SMARTCT_REDIS_URL`, `SMARTCT_JWT_SECRET`, `SMARTCT_DEMO_PASSWORD`, `SMARTCT_CORS_ORIGINS`,
 `SMARTCT_SIM_SPEED`, `SMARTCT_SIM_AUTOSTART`, `SMARTCT_OPTIMIZER_TIME_LIMIT_S`, `SMARTCT_PLANNING_QUANTILE`,
 `SMARTCT_OPTIMIZER_DETERMINISTIC` (same input → same plan under any CPU load; on by default only in the test
-environment), `SMARTCT_SYNTHETIC_PROFILE` (`empirical`, the default, uses the public-data profiles;
+environment), `SMARTCT_DICOM_ENABLED` / `_PORT` / `_AE_TITLE` / `_ALLOWED_AETS` (the scanner gateway), `SMARTCT_SYNTHETIC_PROFILE` (`empirical`, the default, uses the public-data profiles;
 `builtin` restores the original hand-set generator exactly), and for Docker builds `SMARTCT_ML_EXTRAS=true`
 (LightGBM + CatBoost).
 
@@ -229,7 +241,11 @@ environment), `SMARTCT_SYNTHETIC_PROFILE` (`empirical`, the default, uses the pu
   data could behave differently — watch *Prediction accuracy* (`GET /api/v1/ai/accuracy`).
 - FHIR R4 support is a mock adapter, not a certified interface. Its resources pass the HAPI FHIR R4
   validator with no errors and it accepts Synthea-generated patients, but no real HIS/RIS/PACS, HL7 v2,
-  DICOM worklist/MPPS, GPS or traffic integration exists.
+  GPS or traffic integration exists.
+- The DICOM gateway (Modality Worklist + MPPS) passes checks with dcm4che, dcmtk and pynetdicom but has
+  never talked to a real CT scanner; vendor consoles differ and need a site test. Room-out after a scan is
+  estimated (MPPS has no such event), there is no TLS (AE-title allow-list and loopback binding only), and no
+  images, PACS or RIS orders. Details in [`docs/DICOM.md`](docs/DICOM.md).
 - CP-SAT runs with a few-second budget and a rolling window (24 jobs) plus a greedy tail; results are
   good but not proven optimal. With a wall-clock budget (the default outside tests) two runs on the same
   input can return different, equally valid plans under different CPU load; set

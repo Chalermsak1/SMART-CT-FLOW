@@ -7,9 +7,10 @@ from sqlalchemy.orm import Session
 
 from app.core import catalog as C
 from app.core.timeutil import clock, to_local_iso
+from app.integrations.dicom import server as dicom_server
 from app.models import (
-    CTMachine, EmergencyCase, ExaminationOrder, Hospital, Notification, OperationalEvent, QueueEntry, SchedulePlan,
-    SimState, TransferCase,
+    CTMachine, EmergencyCase, ExaminationOrder, Hospital, Notification, OperationalEvent, PerformedProcedureStep,
+    QueueEntry, SchedulePlan, SimState, TransferCase,
 )
 from app.scheduler.state import OpsState, build_state
 from app.scheduler.types import push_past_down
@@ -93,6 +94,8 @@ def snapshot(db: Session, now: SimNow, *, events_limit: int = 40, project: bool 
         queues[mid].sort(key=lambda x: (not x["is_emergency"], x["projected_start"] if x["projected_start"] is not None else 9e9))
 
     machines = []
+    unscheduled_rooms = set(db.scalars(select(PerformedProcedureStep.machine_id).where(
+        PerformedProcedureStep.status == "IN PROGRESS", PerformedProcedureStep.unscheduled.is_(True))).all())
     for row in db.scalars(select(CTMachine).order_by(CTMachine.id)).all():
         ms = state.machines.get(row.id)
         cur = next((e for e in exams if e.assigned_machine_id == row.id and e.status in ("in_room", "scanning", "turnover")), None)
@@ -115,6 +118,8 @@ def snapshot(db: Session, now: SimNow, *, events_limit: int = 40, project: bool 
             "overflow_in": sum(1 for e in done if e.rerouted_count > 0) + sum(1 for x in q_m if x["lane_assist"]),
             "available_at": ms.available_at if ms else t, "available_p90": ms.available_p90 if ms else t,
             "speed_factor": row.speed_factor, "icu_capable": row.icu_capable,
+            "scanner": {"ae_title": row.ae_title, "progress_source": row.progress_source,
+                        "unscheduled_in_progress": row.id in unscheduled_rooms},
         })
 
     bays = []
@@ -183,6 +188,7 @@ def snapshot(db: Session, now: SimNow, *, events_limit: int = 40, project: bool 
         "kpis": k,
         "events": [event_dict(ev) for ev in events],
         "notifications": {"unread_by_audience": unread},
+        "dicom": dicom_server.summary(),
     }
 
 

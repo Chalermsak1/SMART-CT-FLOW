@@ -43,6 +43,7 @@ class CTMachine(Base, TimestampMixin):
     __table_args__ = (
         CheckConstraint("lane in ('fast_track','complex')", name="lane"),
         CheckConstraint("status in ('available','down','maintenance')", name="status"),
+        CheckConstraint("progress_source in ('simulation','modality')", name="progress_source"),
     )
 
     id: Mapped[str] = mapped_column(String(8), primary_key=True)
@@ -60,6 +61,11 @@ class CTMachine(Base, TimestampMixin):
     down_since: Mapped[datetime | None] = mapped_column(UTCDateTime)
     down_until: Mapped[datetime | None] = mapped_column(UTCDateTime)
     row_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    # DICOM: the scanner's Application Entity title, and who reports room progress: the simulation, or the
+    # scanner itself (MPPS) once the room is switched to "modality".
+    ae_title: Mapped[str] = mapped_column(String(16), unique=True, nullable=False)
+    progress_source: Mapped[str] = mapped_column(String(10), nullable=False, default="simulation",
+                                                 server_default="simulation")
 
     capabilities: Mapped[list[MachineCapability]] = relationship(back_populates="machine", cascade="all, delete-orphan")
 
@@ -200,6 +206,7 @@ class ScanSession(Base):
     __tablename__ = "scan_sessions"
     __table_args__ = (
         CheckConstraint("status in ('active','completed')", name="status"),
+        CheckConstraint("source in ('simulation','modality')", name="source"),
         Index("uq_active_session_per_machine", "machine_id", unique=True,
               sqlite_where=text("status = 'active'"), postgresql_where=text("status = 'active'")),
     )
@@ -220,6 +227,7 @@ class ScanSession(Base):
     predicted_p50: Mapped[float | None] = mapped_column(Float)
     predicted_p90: Mapped[float | None] = mapped_column(Float)
     started_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    source: Mapped[str] = mapped_column(String(10), nullable=False, default="simulation", server_default="simulation")
 
     exam: Mapped[ExaminationOrder] = relationship(back_populates="session")
 
@@ -269,3 +277,26 @@ class SimTruth(Base):
     scan: Mapped[float] = mapped_column(Float, nullable=False)
     turnover: Mapped[float] = mapped_column(Float, nullable=False)
     iv_in_room: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+
+
+class PerformedProcedureStep(Base):
+    """A DICOM Modality Performed Procedure Step reported by a scanner (PS3.4 F.7). Times on the simulated clock
+    are when the system received the report; the scanner's own clock readings are kept as reported."""
+
+    __tablename__ = "dicom_mpps"
+    __table_args__ = (CheckConstraint("status in ('IN PROGRESS','COMPLETED','DISCONTINUED')", name="status"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    sop_instance_uid: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    status: Mapped[str] = mapped_column(String(12), nullable=False)
+    machine_id: Mapped[str | None] = mapped_column(ForeignKey("ct_machines.id"), index=True)
+    exam_id: Mapped[int | None] = mapped_column(ForeignKey("examination_orders.id", ondelete="SET NULL"), index=True)
+    station_ae: Mapped[str] = mapped_column(String(16), nullable=False)
+    calling_ae: Mapped[str] = mapped_column(String(16), nullable=False)
+    accession: Mapped[str | None] = mapped_column(String(20))
+    study_uid: Mapped[str | None] = mapped_column(String(64))
+    unscheduled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    started_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+    ended_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    reported_start: Mapped[str | None] = mapped_column(String(32))
+    reported_end: Mapped[str | None] = mapped_column(String(32))

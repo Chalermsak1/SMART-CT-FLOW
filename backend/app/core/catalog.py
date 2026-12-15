@@ -26,9 +26,9 @@ PROTOCOLS: dict[str, dict] = {
 
 MACHINES: list[dict] = [
     dict(id="CT-1", name="CT-1 Fast-Track (64-slice)", lane="fast_track", speed_factor=1.0, icu_capable=False,
-         max_weight_kg=200, injector="single", injector_prime_min=2.0, transport_from_ed_min=1.0),
+         max_weight_kg=200, injector="single", injector_prime_min=2.0, transport_from_ed_min=1.0, ae_title="CT1"),
     dict(id="CT-2", name="CT-2 Complex (128-slice)", lane="complex", speed_factor=0.95, icu_capable=True,
-         max_weight_kg=250, injector="dual", injector_prime_min=1.0, transport_from_ed_min=2.0),
+         max_weight_kg=250, injector="dual", injector_prime_min=1.0, transport_from_ed_min=2.0, ae_title="CT2"),
 ]
 
 # machine -> protocol -> (supported, contrast_supported, setup_extra_min, preferred)
@@ -54,6 +54,9 @@ ISOLATION_POSITIONING = (3.0, 0.30)
 CONTRAST_SETUP = (1.5, 0.30)  # connect injector, test bolus (in-room)
 IV_IN_ROOM = (6.0, 0.35)  # only when the cannula was not placed in the prep bay
 TURNOVER = (2.5, 0.25)
+# Room time assumed for a scan the scanner reports without a matching order (e.g. an unregistered trauma patient):
+# (P50, P90) minutes, until the scanner reports it ended.
+UNSCHEDULED_PROCEDURE = (15.0, 25.0)
 ISOLATION_TURNOVER = (8.0, 0.25)
 ICU_TURNOVER = (1.5, 0.30)
 REGION_CHANGEOVER_MIN = 0.5

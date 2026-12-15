@@ -47,11 +47,19 @@ services:
       SMARTCT_DEMO_PASSWORD: ${SMARTCT_DEMO_PASSWORD:-SmartCT-demo-2026}
       SMARTCT_SIM_SPEED: ${SMARTCT_SIM_SPEED:-10}
       SMARTCT_MODEL_DIR: /srv/ml_models
+      # DICOM gateway for CT scanners (Modality Worklist + MPPS), off unless SMARTCT_DICOM_ENABLED=true.
+      # Published on the host's loopback only; set SMARTCT_DICOM_BIND=0.0.0.0 to let scanners on the network in.
+      SMARTCT_DICOM_ENABLED: ${SMARTCT_DICOM_ENABLED:-false}
+      SMARTCT_DICOM_HOST: 0.0.0.0
+      SMARTCT_DICOM_PORT: 11112
+      SMARTCT_DICOM_AE_TITLE: ${SMARTCT_DICOM_AE_TITLE:-SMARTCT}
+      SMARTCT_DICOM_ALLOWED_AETS: ${SMARTCT_DICOM_ALLOWED_AETS:-CT1,CT2}
     volumes:
       - models:/srv/ml_models
       - state:/srv/state
     ports:
       - "${SMARTCT_API_PORT:-8000}:8000"
+      - "${SMARTCT_DICOM_BIND:-127.0.0.1}:${SMARTCT_DICOM_PORT:-11112}:11112"
 
   frontend:
     build: .

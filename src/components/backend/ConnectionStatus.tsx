@@ -75,6 +75,7 @@ function NotificationBell() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
+  const unreadShown = be.unread > 99 ? '99+' : String(be.unread); // name and badge say the same (WCAG 2.5.3)
   return (
     <div className="relative" ref={ref}>
       <button
@@ -82,11 +83,11 @@ function NotificationBell() {
         onClick={() => setOpen((o) => !o)}
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-label={`Notifications, ${be.unread} unread`}
+        aria-label={`Notifications, ${unreadShown} unread`}
         className="relative grid h-8 w-8 place-items-center rounded-full text-ink-2 transition-colors hover:bg-black/[0.05]"
       >
         <Bell className="h-4 w-4" aria-hidden />
-        {be.unread > 0 && <span className="num absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-danger px-1 text-[9.5px] font-bold text-white">{be.unread > 99 ? '99+' : be.unread}</span>}
+        {be.unread > 0 && <span className="num absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-danger px-1 text-[9.5px] font-bold text-white">{unreadShown}</span>}
       </button>
       {open && (
         <div role="dialog" aria-label="Notifications" className="absolute right-0 top-10 z-50 w-[380px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-black/[0.06] bg-white shadow-(--shadow-float) animate-fade-up">

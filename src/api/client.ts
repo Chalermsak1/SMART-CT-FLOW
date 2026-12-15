@@ -148,6 +148,8 @@ export const api = {
   transferPatientReady: (id: number) => request<unknown>(v1(`/transfers/${id}/patient-ready`), { method: 'POST' }),
   setMachineStatus: (id: string, body: MachineStatusBody, key: string) =>
     request<{ proposed_plan: { version: number } | null }>(v1(`/machines/${id}/status`), { method: 'PUT', body, idempotencyKey: key, timeoutMs: 45_000 }),
+  setProgressSource: (id: string, source: 'simulation' | 'modality') =>
+    request<{ machine: unknown }>(v1(`/machines/${id}/progress-source`), { method: 'PUT', body: { source } }),
   acceptTransfer: (id: number) => request<unknown>(v1(`/transfers/${id}/accept`), { method: 'POST', timeoutMs: 45_000 }),
   departTransfer: (id: number) => request<unknown>(v1(`/transfers/${id}/depart`), { method: 'POST' }),
   reportTraffic: (id: number, delay_min: number) => request<unknown>(v1(`/transfers/${id}/traffic`), { method: 'POST', body: { delay_min } }),

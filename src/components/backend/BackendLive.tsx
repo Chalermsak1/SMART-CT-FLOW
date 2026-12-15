@@ -138,7 +138,7 @@ export function BackendLive() {
 
       <div className="grid gap-5 lg:grid-cols-2">
         {snap.machines.map((m) => (
-          <BackendMachineCard key={m.id} m={m} queue={snap.queue[m.id] ?? []} utilization={snap.kpis.utilization[m.id] ?? 0} t={t} />
+          <BackendMachineCard key={m.id} m={m} queue={snap.queue[m.id] ?? []} utilization={snap.kpis.utilization[m.id] ?? 0} t={t} dicom={snap.dicom} />
         ))}
       </div>
 

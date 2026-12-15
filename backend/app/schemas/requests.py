@@ -144,6 +144,10 @@ class TransferCreate(Strict):
     pre_registered: bool = True
 
 
+class MachineSourceUpdate(Strict):
+    source: Literal["simulation", "modality"]
+
+
 class TrafficReport(Strict):
     delay_min: float = Field(gt=0, le=90)
 

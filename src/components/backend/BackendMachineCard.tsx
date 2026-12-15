@@ -1,11 +1,12 @@
 import { Accessibility, ArrowRightLeft, BedSingle, Biohazard, Check, ClipboardCheck, Footprints, HeartPulse, Loader, OctagonAlert, Scan, ScanLine, ShieldCheck, Sparkles, Syringe, TimerReset, UserRound, Wrench } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import type { ApiMobility, CurrentExam, ExamBrief, MachineSnapshot, QueueItem } from '../../api/types';
+import type { ApiMobility, CurrentExam, DicomGatewayInfo, ExamBrief, MachineSnapshot, QueueItem } from '../../api/types';
 import { CATEGORY_CLASS, LANE_LABEL, examLabel } from '../../lib/backendView';
 import { CLASS_TONE, MOBILITY_LABEL, clock, cn, countdown, fixed, pct } from '../../lib/format';
 import { Badge, Card, Progress, StatusDot } from '../layout/primitives';
 import { MachineStatusControl } from './MachineStatusControl';
 import { PriorityControl } from './PriorityControl';
+import { ScannerBadges, ScannerSourceControl } from './ScannerSourceControl';
 
 const MOBILITY_ICON: Record<ApiMobility, LucideIcon> = { ambulatory: Footprints, wheelchair: Accessibility, stretcher: BedSingle, icu: HeartPulse };
 
@@ -112,13 +113,14 @@ function QueueRow({ q, t }: { q: QueueItem; t: number }) {
   );
 }
 
-export function BackendMachineCard({ m, queue, utilization, t }: { m: MachineSnapshot; queue: QueueItem[]; utilization: number; t: number }) {
+export function BackendMachineCard({ m, queue, utilization, t, dicom }: { m: MachineSnapshot; queue: QueueItem[]; utilization: number; t: number; dicom?: DicomGatewayInfo }) {
   const cur = m.current;
   const isEmergency = !!cur?.is_emergency;
   const down = m.status !== 'available';
   const statusTone = down ? 'danger' : m.phase === 'idle' ? 'neutral' : m.phase === 'turnover' ? 'success' : 'primary';
   const target = cur ? (m.phase === 'turnover' ? cur.predicted_room_ready : cur.predicted_scan_end) : null;
   const waiting = queue.filter((q) => q.queue_status === 'waiting' || q.queue_status === 'called');
+  const scannerDriven = m.scanner?.progress_source === 'modality';
   return (
     <Card className={cn('flex flex-col p-5 transition-shadow duration-300', isEmergency && 'ring-2 ring-danger/50', down && 'ring-2 ring-warning/50')} aria-label={`${m.id} status`}>
       <div className="flex items-start justify-between gap-3">
@@ -147,7 +149,7 @@ export function BackendMachineCard({ m, queue, utilization, t }: { m: MachineSna
 
       <div className="mt-4 flex flex-wrap items-center gap-2">
         <StatusDot tone={statusTone === 'neutral' ? 'neutral' : statusTone === 'danger' ? 'danger' : 'success'} pulse={m.phase !== 'idle'} />
-        <span className="text-[13px] font-semibold text-ink">{down ? `Out of service${m.down_reason ? ` — ${m.down_reason}` : ''}` : PHASE_LABEL[m.phase]}</span>
+        <span className="text-[13px] font-semibold text-ink">{down ? `Out of service${m.down_reason ? ` — ${m.down_reason}` : ''}` : scannerDriven && m.phase === 'idle' ? `Idle — waiting for ${m.scanner?.ae_title} to start a scan` : PHASE_LABEL[m.phase]}</span>
         {isEmergency && <Badge tone="danger">EMERGENCY</Badge>}
         {cur?.rerouted && (
           <Badge tone="teal" icon={ArrowRightLeft}>
@@ -155,8 +157,10 @@ export function BackendMachineCard({ m, queue, utilization, t }: { m: MachineSna
           </Badge>
         )}
         {!m.staff_ready && <Badge tone="warning">Staff not ready</Badge>}
+        <ScannerBadges m={m} dicom={dicom} />
       </div>
       <MachineStatusControl m={m} />
+      <ScannerSourceControl m={m} dicom={dicom} />
 
       <div className={cn('mt-3 rounded-2xl p-4', cur ? (isEmergency ? 'bg-red-50/70' : 'bg-canvas') : 'bg-canvas/60')}>
         {cur ? (
@@ -190,7 +194,11 @@ export function BackendMachineCard({ m, queue, utilization, t }: { m: MachineSna
             <div>
               <div className="text-[13.5px] font-semibold text-ink">{down ? 'Scanner unavailable' : 'Room clean and ready'}</div>
               <div className="text-[12px] text-muted">
-                {down ? `Expected back ${m.down_until !== null ? clock(m.down_until) : 'when restored by staff'} — unstarted patients need an approved re-plan.` : 'Next patient is called as soon as they are CT-ready.'}
+                {down
+                  ? `Expected back ${m.down_until !== null ? clock(m.down_until) : 'when restored by staff'} — unstarted patients need an approved re-plan.`
+                  : scannerDriven
+                    ? `The next scan starts when ${m.scanner?.ae_title} reports it (DICOM MPPS).`
+                    : 'Next patient is called as soon as they are CT-ready.'}
               </div>
             </div>
           </div>
@@ -209,7 +217,7 @@ export function BackendMachineCard({ m, queue, utilization, t }: { m: MachineSna
 
       <div className="mt-4 border-t border-black/[0.06] pt-3.5">
         <div className="flex items-center justify-between">
-          <span className="eyebrow">Queue · approved schedule</span>
+          <span className="eyebrow">{scannerDriven ? `Queue · approved schedule · ${m.scanner?.ae_title} worklist` : 'Queue · approved schedule'}</span>
           <span className="num text-[11px] text-subtle">{waiting.length} waiting · free ~{clock(m.available_at)} (P90 {clock(m.available_p90)})</span>
         </div>
         <ul className="mt-2 space-y-px">

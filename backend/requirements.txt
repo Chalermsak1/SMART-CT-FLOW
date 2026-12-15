@@ -15,3 +15,5 @@ bcrypt>=4.1
 redis>=5.0
 python-multipart>=0.0.9
 tzdata>=2024.1
+pydicom>=3.0
+pynetdicom>=3.0

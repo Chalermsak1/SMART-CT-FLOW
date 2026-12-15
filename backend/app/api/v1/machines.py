@@ -7,13 +7,15 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.api.deps import IdempotencyKey, can_read_clinical, ops_write, require
-from app.core.errors import NotFound
+from app.core.errors import Conflict, NotFound
 from app.core.permissions import Perm
 from app.database.session import get_db
 from app.models import CTMachine, MachineCapability, SimState, User
-from app.schemas.requests import CapabilityUpdate, LaneAssistRequest, MachineStatusUpdate
+from app.schemas.requests import CapabilityUpdate, LaneAssistRequest, MachineSourceUpdate, MachineStatusUpdate
 from app.services import idempotency as I
 from app.services import machines as M
+from app.integrations.dicom import server as dicom_server
+from app.services import modality as MOD
 from app.services.audit import audit
 from app.services.clock import sim_now
 from app.services.queue import snapshot
@@ -27,6 +29,7 @@ def machine_dict(m: CTMachine, now) -> dict:  # noqa: ANN001
             "icu_capable": m.icu_capable, "max_weight_kg": m.max_weight_kg, "injector": m.injector,
             "injector_prime_min": m.injector_prime_min, "transport_from_ed_min": m.transport_from_ed_min,
             "staff_ready": m.staff_ready, "down_reason": m.down_reason, "down_since": now.minutes(m.down_since),
+            "ae_title": m.ae_title, "progress_source": m.progress_source,
             "down_until": now.minutes(m.down_until), "row_version": m.row_version,
             "capabilities": [{"protocol": c.protocol_code, "supported": c.supported,
                               "contrast_supported": c.contrast_supported, "setup_extra_min": c.setup_extra_min,
@@ -66,6 +69,21 @@ def set_machine_status(machine_id: str, body: MachineStatusUpdate, idem: str | N
         db.flush()
         out = {"machine": machine_dict(m, now), "proposed_plan": plan_summary(plan) if plan else None}
         I.store(db, key=idem, user_id=user.id, scope=f"machine-status:{machine_id}", payload=payload, status_code=200, body=out)
+        db.commit()
+        return out
+
+
+@router.put("/machines/{machine_id}/progress-source", tags=["machines"],
+            summary="Hand a room to its scanner (DICOM worklist + MPPS) or back to the simulation")
+def set_progress_source(machine_id: str, body: MachineSourceUpdate, db: Session = Depends(get_db),
+                        user: User = Depends(require(Perm.MANAGE_MACHINES))) -> dict:
+    if body.source == "modality" and not dicom_server.listening():
+        raise Conflict("The DICOM gateway is not listening (SMARTCT_DICOM_ENABLED), so no scanner could start a "
+                       "patient in this room; it stays simulated")
+    with ops_write():
+        now = sim_now(db)
+        m = MOD.set_progress_source(db, machine_id=machine_id, source=body.source, user=user, now=now)
+        out = {"machine": machine_dict(m, now)}
         db.commit()
         return out
 

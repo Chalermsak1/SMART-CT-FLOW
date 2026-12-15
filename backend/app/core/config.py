@@ -85,6 +85,15 @@ class Settings(BaseSettings):
     synthetic_profile: Literal["empirical", "builtin"] = "empirical"
     model_dir: str = "ml_models"
 
+    # DICOM gateway: Modality Worklist (C-FIND) + MPPS (N-CREATE / N-SET) for CT scanners ----------------
+    # Off by default. Runs inside ONE API process (it binds a TCP port). Bind to 127.0.0.1 unless scanners on the
+    # network must reach it; then restrict callers with dicom_allowed_aets (required in production).
+    dicom_enabled: bool = False
+    dicom_host: str = "127.0.0.1"
+    dicom_port: int = Field(default=11112, ge=1, le=65535)
+    dicom_ae_title: str = Field(default="SMARTCT", min_length=1, max_length=16)
+    dicom_allowed_aets: str = ""  # comma-separated calling AE titles; empty = any caller
+
     @model_validator(mode="after")
     def _secrets(self) -> "Settings":
         if self.optimizer_deterministic is None:
@@ -100,9 +109,15 @@ class Settings(BaseSettings):
                 warnings.warn("SMARTCT_JWT_SECRET not set — using an ephemeral development secret", stacklevel=2)
         if len(self.jwt_secret) < 32:
             raise ValueError("SMARTCT_JWT_SECRET must be at least 32 characters")
+        if self.environment == "production" and self.dicom_enabled and not self.dicom_allowed_aet_set:
+            raise ValueError("SMARTCT_DICOM_ALLOWED_AETS must list the scanners' AE titles in production")
         if self.environment == "production" and self.demo_password == DEFAULT_DEMO_PASSWORD:
             raise ValueError("SMARTCT_DEMO_PASSWORD must be changed from the published default in production")
         return self
+
+    @property
+    def dicom_allowed_aet_set(self) -> set[str]:
+        return {a.strip() for a in self.dicom_allowed_aets.split(",") if a.strip()}
 
     @property
     def operating_end_min(self) -> int:

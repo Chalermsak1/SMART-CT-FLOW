@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.core import catalog as C
 from app.models import (
-    CTMachine, EmergencyCase, ExaminationOrder, QueueEntry, ScanSession, TransferCase,
+    CTMachine, EmergencyCase, ExaminationOrder, PerformedProcedureStep, QueueEntry, ScanSession, TransferCase,
 )
 from app.scheduler.emergency import STAFF_CALL_IN_MIN
 from app.scheduler.types import Job, JobDuration, MachineState
@@ -108,6 +108,8 @@ def build_state(db: Session, now: SimNow, *, include_exam_ids: set[int] | None =
 
     machines: dict[str, MachineState] = {}
     active_sessions = {s.machine_id: s for s in db.scalars(select(ScanSession).where(ScanSession.status == "active")).all()}
+    unscheduled = {p.machine_id: p for p in db.scalars(select(PerformedProcedureStep).where(
+        PerformedProcedureStep.status == "IN PROGRESS", PerformedProcedureStep.unscheduled.is_(True))).all()}
     last_done: dict[str, ExaminationOrder] = {}
     for e in exams:
         if e.room_out_at is not None and e.assigned_machine_id:
@@ -128,6 +130,12 @@ def build_state(db: Session, now: SimNow, *, include_exam_ids: set[int] | None =
             ms.last_protocol, ms.last_contrast = ex.protocol_code, ex.contrast
         elif mid in last_done:
             ms.last_protocol, ms.last_contrast = last_done[mid].protocol_code, last_done[mid].contrast
+        pps = unscheduled.get(mid)
+        if pps is not None:  # the scanner reports a procedure with no matching order: the room is busy
+            elapsed = t - now.minutes(pps.started_at)
+            ms.available_at = max(ms.available_at, t + max(1.0, C.UNSCHEDULED_PROCEDURE[0] - elapsed))
+            ms.available_p90 = max(ms.available_p90, t + max(2.0, C.UNSCHEDULED_PROCEDURE[1] - elapsed))
+            ms.active_label = ms.active_label or "Unscheduled procedure (scanner)"
         if row is not None and row.status in ("down", "maintenance"):
             start = max(t, ms.available_at)
             if row.down_since is not None:

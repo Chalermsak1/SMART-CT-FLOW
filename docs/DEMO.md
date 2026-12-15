@@ -21,7 +21,7 @@ All demo accounts share the password `SmartCT-demo-2026` (or `SMARTCT_DEMO_PASSW
 |---|---|
 | `er.staff` | registering an emergency (cannot approve it) |
 | `radiologist` | approving routing, changing clinical priority |
-| `radtech` | approving schedules, machine downtime, rollback, scenario reset, Shadow Mode |
+| `radtech` | approving schedules, machine downtime, rollback, scenario reset, Shadow Mode, handing a room to its scanner (DICOM) |
 | `coordinator.a` / `coordinator.b` | referring hospital A / receiving hospital B transfer desk |
 | `analyst` | predictions, Shadow Mode, model training (no clinical fields) |
 
@@ -94,6 +94,22 @@ Stop the backend (or open the UI without one): the app switches to the in-browse
 shows *Offline demo*. When a server becomes reachable it offers *Server available · connect*; it never
 switches by itself.
 
+### I. A CT scanner over DICOM (worklist + MPPS)
+Needs the gateway: start the backend with `SMARTCT_DICOM_ENABLED=true` (details: [DICOM.md](DICOM.md)).
+1. As `radtech`, press **Drive CT-2 from its scanner** on the CT-2 card and confirm. The card shows
+   *Scanner-driven · CT2*; the simulation no longer starts patients there (a patient already inside finishes).
+2. In another terminal, play the CT console:
+   `cd backend && python scripts/ct_console_sim.py --ae CT2 --scans 3 --scan-seconds 20 --discontinue 2`.
+   It prints its worklist (the approved schedule only), then reports IN PROGRESS and COMPLETED. The card follows:
+   scanning, then turnover, then idle *waiting for CT2 to start a scan*.
+3. Scan 2 is reported DISCONTINUED: the patient returns to the queue and staff get a notification; the
+   console rescans or staff cancel. Nothing is cancelled automatically.
+4. `GET /api/v1/dicom/status` (API docs) lists each step and every DICOM message, with patient identity removed.
+5. Press **Return CT-2 to the simulation** to hand the room back (refused while a scan is IN PROGRESS).
+
+Say it plainly when presenting: this was tested with the dcm4che, dcmtk and pynetdicom toolkits, not with a
+real scanner.
+
 ## 3. Automated checks
 
 ```bash
@@ -122,6 +138,13 @@ Interoperability against independent tools (local Docker; details and results in
 docker run -d --rm --name smartct-hapi -p 127.0.0.1:18090:8080 hapiproject/hapi:latest
 cd backend && python scripts/fhir_interop_check.py --api http://localhost:8000 --synthea <synthea fhir/ folder>
 python scripts/mine_event_log.py --sepsis      # real anonymised event log through the XES import
+```
+
+DICOM against dcm4che and dcmtk (gateway on, backend running; image set-up in [DICOM.md](DICOM.md)). It pauses
+the simulation, hands CT-1 to its scanner and back, and resumes:
+
+```bash
+cd backend && python scripts/dicom_interop_check.py --api http://localhost:8000
 ```
 
 ## 4. Accessibility: what still needs a person

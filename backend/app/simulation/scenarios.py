@@ -19,9 +19,9 @@ from app.core.security import hash_password
 from app.core.timeutil import today_local
 from app.models import (
     AmbulanceEvent, CTMachine, CTProtocol, EmergencyCase, ExaminationOrder, Hospital, IdempotencyRecord,
-    IntegrationMessage, MachineCapability, Notification, OperationalEvent, Patient, PredictionResult,
-    PreparationTask, QueueEntry, RoleDef, ScanSession, ScheduleApproval, ScheduleAssignment, ScheduleHead,
-    SchedulePlan, ShadowResult, SimState, SimTruth, TransferCase, User,
+    IntegrationMessage, MachineCapability, Notification, OperationalEvent, Patient, PerformedProcedureStep,
+    PredictionResult, PreparationTask, QueueEntry, RoleDef, ScanSession, ScheduleApproval, ScheduleAssignment,
+    ScheduleHead, SchedulePlan, ShadowResult, SimState, SimTruth, TransferCase, User,
 )
 from app.scheduler.heuristic import greedy_schedule
 from app.scheduler.state import OpsState, machine_specs
@@ -131,7 +131,8 @@ def wipe_operational(db: Session) -> None:
                .execution_options(synchronize_session=False))
     for model in (ScheduleApproval, ScheduleAssignment, QueueEntry, ShadowResult, SchedulePlan, ScheduleHead,
                   EmergencyCase, PredictionResult, Notification, OperationalEvent, AmbulanceEvent, IntegrationMessage,
-                  IdempotencyRecord, TransferCase, ScanSession, PreparationTask, SimTruth, ExaminationOrder, Patient):
+                  IdempotencyRecord, TransferCase, PerformedProcedureStep, ScanSession, PreparationTask, SimTruth,
+                  ExaminationOrder, Patient):
         db.execute(delete(model).execution_options(synchronize_session=False))
     db.flush()
     db.expire_all()
@@ -179,6 +180,7 @@ def reset_day(db: Session, *, scenario: str = "normal", seed: int | None = None,
     coord_b = db.scalars(select(User).where(User.username == "coordinator.b")).first()
     for mrow in db.scalars(select(CTMachine)).all():
         mrow.status, mrow.down_reason, mrow.down_since, mrow.down_until = "available", None, None, None
+        mrow.progress_source = "simulation"  # a reset day is fully simulated; rooms are switched to scanners after
 
     cohort = generate_cohort(n, seed, contrast_bias=cfg.get("contrast_bias", 0.0))
     # Anchor transfer: en route at the start of the live demo, with a scripted traffic hold.
