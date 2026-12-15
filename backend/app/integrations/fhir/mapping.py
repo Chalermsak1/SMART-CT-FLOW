@@ -31,6 +31,11 @@ TASK_STATUS = {"requested": "requested", "accepted": "accepted", "patient_ready"
                "arrived": "in-progress", "ct_ready": "in-progress", "scanned": "completed", "cancelled": "cancelled"}
 
 
+# Patient.sex holds F / M / O (other) / U (unknown): FHIR administrative-gender, one letter each.
+GENDER_FROM_SEX = {"F": "female", "M": "male", "O": "other", "U": "unknown"}
+SEX_FROM_GENDER = {v: k for k, v in GENDER_FROM_SEX.items()}
+
+
 def _iso(dt: datetime | None) -> str | None:
     return to_local_iso(dt) if dt else None
 
@@ -53,7 +58,7 @@ def patient_resource(p: Patient, hospital: Hospital | None) -> dict:
         "resourceType": "Patient", "id": fhir_id("px", p.pseudo_id[3:]),
         "meta": {"security": [SECURITY_PSEUDED], "tag": [SYNTHETIC_TAG]},
         "identifier": [{"system": PSEUDO_SYSTEM, "value": p.pseudo_id}],
-        "gender": {"F": "female", "M": "male"}.get(p.sex, "unknown"),
+        "gender": GENDER_FROM_SEX.get(p.sex, "unknown"),
         "extension": [{"url": EXT_AGE_BAND, "valueString": p.age_band},
                       {"url": EXT_MOBILITY, "valueCode": p.mobility},
                       {"url": EXT_ISOLATION, "valueBoolean": p.isolation},
@@ -246,7 +251,7 @@ def parse_referral_bundle(bundle: dict, *, on: date | None = None) -> dict:
         band = age_band_from_birth_date(str(pat["birthDate"]), on or date.today())
     return {
         "pseudo_id": ident,
-        "sex": {"female": "F", "male": "M"}.get(pat.get("gender"), "F"),
+        "sex": SEX_FROM_GENDER.get(pat.get("gender"), "U"),
         "age_band": band or "50-59",
         "mobility": ext.get(EXT_MOBILITY, {}).get("valueCode", "stretcher"),
         "isolation": bool(ext.get(EXT_ISOLATION, {}).get("valueBoolean", False)),

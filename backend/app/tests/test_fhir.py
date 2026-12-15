@@ -179,3 +179,53 @@ def test_validator_enforces_task_inv_1():
     assert not out.ok and "inv-1" in operation_outcome(out)["issue"][0]["diagnostics"]
     assert validate_resource(task | {"lastModified": "2026-12-15T08:00:00Z"}).ok  # same instant as 15:00+07:00
     assert validate_resource(task | {"lastModified": "2026-12-15"}).ok  # partial date: not comparable, not flagged
+
+
+def test_other_and_unknown_gender_are_not_stored_as_female():
+    for gender, stored in (("female", "F"), ("male", "M"), ("other", "O"), ("unknown", "U"), (None, "U")):
+        bundle = _his_referral()
+        pat = next(e["resource"] for e in bundle["entry"] if e["resource"]["resourceType"] == "Patient")
+        pat = {k: v for k, v in pat.items() if k != "gender"} | ({"gender": gender} if gender else {})
+        bundle["entry"][0]["resource"] = pat
+        assert F.parse_referral_bundle(bundle)["sex"] == stored, gender
+
+
+def test_patient_resource_gender_round_trips_other_and_unknown(day, db):
+    from sqlalchemy import select
+
+    from app.models import Patient
+
+    p = db.scalars(select(Patient).limit(1)).first()
+    try:
+        for sex, gender in (("F", "female"), ("M", "male"), ("O", "other"), ("U", "unknown")):
+            p.sex = sex
+            res = F.patient_resource(p, None)
+            assert res["gender"] == gender and validate_resource(res).ok
+    finally:
+        db.rollback()
+
+
+def test_observation_search_is_dated_on_the_simulated_clock(day, db, api):
+    from datetime import datetime
+
+    from sqlalchemy import select
+
+    from app.models import Patient
+    from app.services.clock import sim_now
+
+    p = db.scalars(select(Patient).where(Patient.egfr.is_not(None)).limit(1)).first()
+    logical = F.fhir_id("px", p.pseudo_id[3:])
+    for ref in (f"Patient/{logical}", logical, p.pseudo_id):  # the pseudonym as stored (PX-...) works too
+        assert api("radtech", "GET", f"/fhir/r4/Observation?patient={ref}").json()["total"] == 2, ref
+    obs = [e["resource"] for e in api("radtech", "GET", f"/fhir/r4/Observation?patient={logical}").json()["entry"]]
+    now = sim_now(db).utc
+    for o in obs:
+        assert abs((datetime.fromisoformat(o["effectiveDateTime"]) - now).total_seconds()) < 120, o["id"]
+
+
+def test_patient_registration_records_sex_as_unknown_unless_given(day, api):
+    r = api("er.staff", "POST", "/api/v1/patients", json={"category": "OPD"})
+    assert r.status_code == 201 and r.json()["sex"] == "U"
+    r = api("er.staff", "POST", "/api/v1/patients", json={"category": "OPD", "sex": "O"})
+    assert r.status_code == 201 and r.json()["sex"] == "O"
+    assert api("er.staff", "POST", "/api/v1/patients", json={"category": "OPD", "sex": "X"}).status_code == 422

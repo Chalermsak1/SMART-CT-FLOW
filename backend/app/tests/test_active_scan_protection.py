@@ -60,3 +60,24 @@ def test_machine_down_does_not_abort_active_scan(day, api, db):
         db.expire_all()
         assert db.get(ScanSession, sess.id).status == "active"
     api("radtech", "PUT", "machines/CT-1/status", json={"status": "available"})
+
+
+def test_a_proposal_never_shows_the_next_patient_starting_inside_an_active_exam(day, api, db):
+    """The locked row of an active exam must end when the planner expects its room to be free, whatever phase the
+    exam is in. Here one exam runs faster than predicted and is already in turnover: room-in + P50 lies well after
+    the room's predicted free time, and the proposal used to draw the next patient starting inside the exam."""
+    from datetime import timedelta
+
+    from app.services.clock import sim_now
+
+    sess = db.scalars(select(ScanSession).where(ScanSession.status == "active")).first()
+    ex = db.get(ExaminationOrder, sess.exam_id)
+    now = sim_now(db).utc
+    ex.status, ex.room_in_at = "turnover", now - timedelta(minutes=1)
+    ex.scan_start_at, ex.scan_end_at = now - timedelta(minutes=0.6), now - timedelta(minutes=0.1)
+    db.commit()
+    p = api("radtech", "POST", "scheduler/optimize", json={"reason": "fast exam"}).json()
+    mine = [a for a in p["assignments"] if a["machine_id"] == sess.machine_id]
+    active = next(a for a in mine if a["exam_id"] == ex.id)
+    nxt = min((a for a in mine if not a["locked"]), key=lambda a: a["start_min"])
+    assert nxt["start_min"] >= active["end_min"] - 0.11, (active, nxt)

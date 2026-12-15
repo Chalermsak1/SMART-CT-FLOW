@@ -88,6 +88,11 @@ def create_plan(db: Session, *, state: OpsState, sol: Solution, kind: str, reaso
     for lk in state.locked:
         ex = state.exams[lk["exam_id"]]
         end = lk["room_out"] if lk["room_out"] is not None else lk["room_in"] + (ex.est_p50 or 10.0)
+        ms = state.machines.get(lk["machine_id"])
+        if lk["room_out"] is None and ms is not None and ms.active_exam_id == ex.id:
+            # The active exam ends when the planner expects its room to be free (from its current phase), the same
+            # estimate the next patient is placed after: a proposal never shows anyone starting inside it.
+            end = ms.available_at
         rows.append(dict(exam_id=ex.id, machine_id=lk["machine_id"], start=lk["room_in"], end=end,
                          room=ex.est_p80 or (end - lk["room_in"]), p50=ex.est_p50 or (end - lk["room_in"]),
                          p90=ex.est_p90 or (end - lk["room_in"]), locked=True, emergency=ex.is_emergency,

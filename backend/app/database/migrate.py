@@ -14,7 +14,7 @@ from alembic.config import Config
 from sqlalchemy import inspect
 from sqlalchemy.engine import Connection, Engine
 
-HEAD = "0002_dicom"
+HEAD = "0003_circular_fks"
 INITIAL = "0001_initial"
 SCRIPTS = Path(__file__).resolve().parents[2] / "alembic"
 

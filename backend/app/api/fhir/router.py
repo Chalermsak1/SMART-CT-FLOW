@@ -85,7 +85,7 @@ def transaction(bundle: dict = Body(...), db: Session = Depends(get_db),
 
 def _pseudo(rid: str) -> str:
     """FHIR logical id px-3bcz <-> pseudonym PX-3BCZ."""
-    return "PX-" + rid.removeprefix("px-").upper() if rid.lower().startswith("px-") else rid.upper()
+    return "PX-" + rid[3:].upper() if rid.lower().startswith("px-") else rid.upper()
 
 
 def _transfer_by(db: Session, col, rid: str) -> TransferCase | None:  # noqa: ANN001
@@ -128,7 +128,7 @@ def get_patient(rid: str, db: Session = Depends(get_db), _: User = Depends(requi
 @router.get("/Observation", summary="Search Observations by patient pseudo id")
 def search_obs(patient: str, db: Session = Depends(get_db), _: User = Depends(require(Perm.READ_CLINICAL))) -> JSONResponse:
     p = db.scalars(select(Patient).where(Patient.pseudo_id == _pseudo(patient.removeprefix("Patient/")))).first()
-    obs = F.observations(p) if p else []
+    obs = F.observations(p, sim_now(db).utc) if p else []  # dated on the simulated timeline, like Task
     return _fhir({"resourceType": "Bundle", "type": "searchset", "total": len(obs),
                   "entry": [{"resource": o} for o in obs]})
 

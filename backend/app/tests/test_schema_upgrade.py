@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+
+import pytest
 from sqlalchemy import create_engine, inspect, text
 
 from app.database.migrate import HEAD, upgrade_schema
@@ -15,9 +18,7 @@ def _version(eng) -> str:  # noqa: ANN001
 def _legacy_db(path) -> object:  # noqa: ANN001
     """The 0001 schema as create_all made it, with rooms, and no alembic_version table."""
     from alembic import command
-
     from app.database.migrate import alembic_config
-
     from app.database.session import _make_engine
 
     eng = _make_engine(f"sqlite:///{path}")  # the app's engine: foreign keys enforced
@@ -71,3 +72,43 @@ def test_head_constant_matches_the_migration_scripts():
     from app.database.migrate import SCRIPTS
 
     assert ScriptDirectory(str(SCRIPTS)).get_heads() == [HEAD]
+
+
+# The PostgreSQL test runs only when SMARTCT_TEST_POSTGRES_URL points at a disposable, empty database (a throwaway
+# container): it drops and recreates the public schema.
+PG_URL = os.environ.get("SMARTCT_TEST_POSTGRES_URL")
+CIRCULAR_FKS = {("schedule_heads", "active_plan_id"), ("schedule_plans", "emergency_case_id"),
+                ("emergency_cases", "proposed_plan_id"), ("emergency_cases", "approved_plan_id")}
+
+
+def _fks(eng) -> set[tuple[str, str]]:
+    i = inspect(eng)
+    return {(t, f["constrained_columns"][0]) for t in ("schedule_heads", "schedule_plans", "emergency_cases")
+            for f in i.get_foreign_keys(t)}
+
+
+@pytest.mark.skipif(not PG_URL, reason="set SMARTCT_TEST_POSTGRES_URL to a disposable PostgreSQL database")
+def test_migrations_on_an_empty_postgres_create_the_circular_foreign_keys():
+    # 0001 declares these four with use_alter=True; Alembic's create_table never emitted them on PostgreSQL, so a
+    # database built by `alembic upgrade head` lacked them (create_all and SQLite always had them).
+    from alembic import command
+    from app.database.migrate import alembic_config
+
+    eng = create_engine(PG_URL)
+    with eng.begin() as conn:
+        conn.execute(text("drop schema public cascade"))
+        conn.execute(text("create schema public"))
+    with eng.begin() as conn:
+        cfg = alembic_config(conn)
+        command.upgrade(cfg, "0002_dicom")
+        # a dangling pointer, possible while the constraint was missing: it must not block the upgrade
+        conn.execute(text("insert into schedule_heads (service_day, active_plan_id, active_version, next_version, "
+                          "row_version, updated_at) values ('2026-01-05', 4242, 1, 2, 1, now())"))
+    with eng.begin() as conn:
+        command.upgrade(alembic_config(conn), "head")
+    assert CIRCULAR_FKS <= _fks(eng)
+    with eng.connect() as conn:
+        assert conn.execute(text("select active_plan_id from schedule_heads")).scalar_one() is None
+    with eng.begin() as conn:
+        command.check(alembic_config(conn))  # models and migrated schema agree
+    eng.dispose()

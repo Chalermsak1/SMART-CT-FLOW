@@ -151,3 +151,10 @@ def test_mpps_set_and_state_machine():
     with pytest.raises(P.MppsError) as e:
         P.check_transition("COMPLETED", "IN PROGRESS")
     assert e.value.status == 0x0110 and "A710" in e.value.comment  # PS3.4: final steps may not be updated
+
+
+def test_patient_sex_uses_the_dicom_values_for_other_and_unknown():
+    import dataclasses
+
+    for sex, dicom in (("F", "F"), ("M", "M"), ("O", "O"), ("U", "")):
+        assert W.entry_dataset(dataclasses.replace(ENTRY, sex=sex)).PatientSex == dicom, sex

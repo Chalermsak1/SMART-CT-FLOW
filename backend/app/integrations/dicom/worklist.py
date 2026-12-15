@@ -43,7 +43,7 @@ def entry_dataset(e: WorklistEntry) -> Dataset:
     ds.PatientName = e.patient_id
     ds.PatientID = e.patient_id
     ds.IssuerOfPatientID = "SMARTCT"
-    ds.PatientSex = e.sex if e.sex in ("F", "M") else "O"
+    ds.PatientSex = e.sex if e.sex in ("F", "M", "O") else ""  # DICOM: M, F, O; unknown is sent empty (type 2)
     if e.weight_kg:
         ds.PatientWeight = f"{e.weight_kg:.1f}"
     ds.PatientComments = SYNTHETIC_NOTE

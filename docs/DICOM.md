@@ -103,7 +103,7 @@ Each item returned is one scheduled CT exam:
 | Specific Character Set (0008,0005) | `ISO_IR 192` (UTF-8) |
 | Patient's Name (0010,0010), Patient ID (0010,0020) | the **pseudonym** (e.g. `PX-C6RA`); no real name exists in the system |
 | Issuer of Patient ID (0010,0021) | `SMARTCT` |
-| Patient's Sex (0010,0040), Patient's Weight (0010,1030) | synthetic values |
+| Patient's Sex (0010,0040), Patient's Weight (0010,1030) | synthetic values; sex is M, F or O, and empty when unknown |
 | Patient Comments (0010,4000) | "SYNTHETIC demo data - not a real patient (Smart CT Flow prototype)" |
 | Accession Number (0008,0050) | exam accession |
 | Study Instance UID (0020,000D) | `2.25.<UUID-derived integer>`, stable per accession |

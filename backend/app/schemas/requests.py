@@ -42,7 +42,7 @@ class PatientCreate(Strict):
     mobility: Mobility = "ambulatory"
     isolation: bool = False
     age_band: Literal["18-29", "30-39", "40-49", "50-59", "60-69", "70-79", "80+"] = "50-59"
-    sex: Literal["F", "M"] = "F"
+    sex: Literal["F", "M", "O", "U"] = "U"  # female, male, other, unknown (FHIR administrative-gender)
     weight_kg: float = Field(default=70.0, gt=0, lt=400)
     egfr: float | None = Field(default=None, ge=0, le=200)
     egfr_recent: bool = False

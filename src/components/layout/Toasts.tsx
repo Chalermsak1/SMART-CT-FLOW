@@ -29,7 +29,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastContext.Provider value={api}>
       {children}
-      <div className="pointer-events-none fixed bottom-5 right-5 z-[60] flex w-[380px] max-w-[calc(100vw-2rem)] flex-col gap-2" role="region" aria-live="polite" aria-label="Notifications">
+      {/* Below dialogs (z-50): a dialog is the task in hand, and its footer actions sit where toasts stack. Toasts
+          raised while one is open stay visible behind it, and live notifications stay in the bell. */}
+      <div className="pointer-events-none fixed bottom-5 right-5 z-[45] flex w-[380px] max-w-[calc(100vw-2rem)] flex-col gap-2" role="region" aria-live="polite" aria-label="Notifications">
         {items.map((t) => {
           const Icon = ICON[t.tone];
           return (
