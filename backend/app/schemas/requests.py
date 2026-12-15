@@ -215,6 +215,11 @@ class SimulateRequest(Strict):
     include_records: bool = False
 
 
+class BenefitRunRequest(Strict):
+    days: int = Field(default=50, ge=2, le=200, description="synthetic days per scenario")
+    first_seed: int = Field(default=1001, ge=1, le=10**9, description="seeds first_seed .. first_seed+days-1")
+
+
 class SpeedRequest(Strict):
     speed: float = Field(gt=0, le=600, description="simulated seconds per real second")
 

@@ -104,6 +104,7 @@ deployment).
 | Event log | operational events (`events` in the snapshot + `event` pushes) |
 | Notification bell | `GET /notifications`, read / read-all; critical pushes and staff-facing warnings also appear as toasts (patient-facing OPD/IPD updates stay in the list) |
 | Digital Twin → *Server validation* | `POST /analytics/simulate` (independent Python DES, traditional vs. smart) |
+| Digital Twin → *Measured benefit* | `GET /analytics/benefit` (stored 200-day study: smart vs a strong and a typical traditional department per scenario, 95% intervals, single days, prediction coverage, sensitivity) and `POST /analytics/benefit/run` (fresh seeds, `analytics:run`) |
 | Digital Twin → *Shadow Mode* | `POST /shadow/run` (live snapshot: current schedule vs. AI plan by strategy; full-day replay: traditional vs. smart) and `GET /shadow/results`; marked *Not committed*, active version shown unchanged |
 | AI Predictor → *Live operations models* | `POST /ai/predict/duration`, `GET /ai/forecast/emergencies`, `GET /analytics/process-mining`, `GET /ai/accuracy` (live P80/P90 coverage against the 80/90% targets and how the active model is calibrated) |
 
@@ -143,9 +144,14 @@ Buttons a role may not use are disabled with an explanation; the server enforces
   DISCONTINUED drive the room, with the active scan locked like any other. Unscheduled scans keep the room busy
   and alert staff; discontinued scans go back to staff. Tested with dcm4che, dcmtk and pynetdicom, not with a
   real scanner. See [`docs/DICOM.md`](docs/DICOM.md).
+- **Benefit evaluation.** Smart vs two traditional baselines (a typical department, and a strong one that
+  already has a prep bay, an idle room helping and faster triage) on the same synthetic patients, 200 days per
+  scenario (normal, high volume, CT down, many emergencies). It reports 95% intervals, the share of days better,
+  the spread of single days, P80/P90 coverage and a ±duration-error sensitivity check. The study is stored and
+  re-checked against the code by a test. See [`docs/BENEFIT.md`](docs/BENEFIT.md).
 - **Shadow Mode.** Runs the optimiser or a full-day replay beside operations on a read-only session guard
   (any write raises); compares outcomes; never commits a schedule.
-- **Platform.** 83 REST operations under `/api/v1`, 9 FHIR R4 operations and `/health`; WebSocket
+- **Platform.** 85 REST operations under `/api/v1`, 9 FHIR R4 operations and `/health`; WebSocket
   `/ws/operations` (JWT in the first message — never in the URL, topics, ping/pong), JWT + 7-role RBAC, audit trail (incl. denied attempts),
   idempotency keys, login rate limiting, request IDs, security headers, Alembic migrations
   (PostgreSQL; SQLite fallback), Redis pub/sub fan-out when configured (with per-process client presence,
@@ -172,6 +178,7 @@ python scripts/run_scenarios.py                    # every scenario end-to-end, 
 python scripts/run_scenarios.py multi_emergency --approve-after 3
 python scripts/seed.py --scenario high_volume      # seed the configured database
 python scripts/train_models.py --samples 6000      # train + evaluate the quantile model (add --activate)
+python scripts/benefit_study.py                    # smart vs traditional, 200 days per scenario (docs/BENEFIT.md)
 python scripts/load_test.py --api http://localhost:18101 --api http://localhost:18102 --clients 200  # multi-process
 ```
 
@@ -202,8 +209,10 @@ Covers queue allocation, Case 1 / Case 2 routing, CP-SAT vs. greedy under short 
 protection, immutable versions / approval / rollback / idempotency, re-planning of emergency and transfer
 proposals invalidated by another approval, RBAC and API security, predictions and calibration, notifications + WebSocket, FHIR, Shadow
 Mode isolation (table fingerprints unchanged), transfers, scenarios, 95 / 120 / 200-patient scale runs, the
-DICOM worklist / MPPS workflow (including real DICOM associations over TCP) and schema upgrades of an existing
-database.
+DICOM worklist / MPPS workflow (including real DICOM associations over TCP), schema upgrades of an existing
+database (and, with `SMARTCT_TEST_POSTGRES_URL` pointing at a disposable PostgreSQL, the migrations on an empty
+one), and the benefit study (baselines, CT downtime, prediction error, coverage, interval statistics, and that the
+stored study still matches the code).
 
 Frontend: `npm test` (Vitest + Testing Library: WebSocket client, approval/rollback, Shadow Mode,
 downtime, priority and transfer controls, accuracy card, tab loading, chart data vs. simulation),
@@ -214,7 +223,7 @@ Browser end-to-end checks (headless Chromium through `playwright-core`; install 
 
 | Script | Checks |
 |---|---|
-| `npm run e2e:backend` | sign-in, live data, emergency propose → approve across roles, clinical priority, downtime re-plan, rollback, notifications, Shadow Mode, transfer referral workflow, predictor panels, optional server restart → reconnection (`E2E_STOP_CMD` / `E2E_START_CMD`), offline fallback |
+| `npm run e2e:backend` | sign-in, live data, emergency propose → approve across roles, clinical priority, downtime re-plan, rollback, notifications, Shadow Mode, benefit study (intervals, coverage, live re-run), transfer referral workflow, predictor panels, optional server restart → reconnection (`E2E_STOP_CMD` / `E2E_START_CMD`), offline fallback |
 | `npm run e2e:a11y` | axe-core WCAG 2.0–2.2 A/AA rules on the sign-in dialog and every view, server mode and offline demo |
 | `npm run e2e:demo` | the 14 frontend acceptance checks in the offline demo |
 
@@ -239,6 +248,13 @@ environment), `SMARTCT_DICOM_ENABLED` / `_PORT` / `_AE_TITLE` / `_ALLOWED_AETS` 
   data, and there is no traffic data (congestion and incidents are synthetic). After calibration, coverage on synthetic data is near nominal: trained models 0.80–0.81 (P80) and
   0.90–0.91 (P90) on 3,000 fresh samples; the live baseline 76–80% / 90–95% over full simulated days. Real
   data could behave differently — watch *Prediction accuracy* (`GET /api/v1/ai/accuracy`).
+- The measured benefit (`docs/BENEFIT.md`) is simulation output on synthetic data, against traditional
+  departments that are themselves models; its 95% intervals cover variation between simulated days, not how
+  well the model matches a real department. Against a strong traditional department, emergencies reach CT about
+  10 minutes sooner on 99–100% of simulated days, but routine waits are only about 3 minutes shorter on normal
+  days and 16 minutes *longer* on high-volume days, and the wait gain reverses if real durations run 20% longer
+  than predicted. The simulation plans with the uncalibrated baseline model, whose P80/P90 ranges held 69% / 84%
+  of the time.
 - FHIR R4 support is a mock adapter, not a certified interface. Its resources pass the HAPI FHIR R4
   validator with no errors and it accepts Synthea-generated patients, but no real HIS/RIS/PACS, HL7 v2,
   GPS or traffic integration exists.

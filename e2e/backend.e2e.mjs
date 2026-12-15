@@ -197,6 +197,21 @@ await step(page, 'shadow-mode', async () => {
   await page.screenshot({ path: `${OUT}/backend-twin-shadow.png`, fullPage: true });
 });
 
+await step(page, 'benefit-study', async () => {
+  const card = section(page, page.locator('#panel-twin'), 'Measured benefit across');
+  const tile = card.getByRole('group', { name: 'Emergency door-to-CT' });
+  await tile.waitFor({ timeout: 20000 });
+  const t = await text(tile);
+  ok(/95% CI −[\d.]+ to −[\d.]+ · better on \d+% of 200 days/.test(t), `benefit study: door-to-CT with its 95% interval (${t.trim()})`);
+  await card.getByRole('radio', { name: 'CT down' }).click();
+  ok(/Duration P80 \d+% · target 80%/.test(await text(card.getByRole('list', { name: 'How often predictions held' }))), 'prediction coverage shown against its targets');
+  await card.screenshot({ path: `${OUT}/backend-benefit-study.png` });
+  await card.getByRole('button', { name: /Re-run on 50 new days/ }).click();
+  await card.getByText(/Fresh run · seeds \d+–\d+ · 50 days/).waitFor({ timeout: 90000 });
+  ok(/95% CI/.test(await text(card.getByRole('group', { name: 'Emergency door-to-CT' }))), 'benefit study re-runs live on fresh seeds');
+  await card.getByRole('button', { name: /Show the stored 200-day study/ }).click();
+});
+
 await step(page, 'predictor', async () => {
   await page.getByRole('tab', { name: /AI Predictor/ }).click();
   const pr = page.locator('#panel-predictor');

@@ -33,6 +33,10 @@ def _mwl_query(station: str) -> Dataset:
 def test_echo_worklist_and_mpps_over_the_network(day, api, db, dicom_gateway):
     gateway = dicom_gateway
     assert gateway.running
+    # Hand the room over first, as a console queries the worklist when it is ready for the next patient: while the
+    # simulated patient in CT-2 finishes, the idle simulated CT-1 may take a waiting CT-2 patient (lane assist), so a
+    # worklist read before that would be stale and the gateway would rightly refuse to start a completed exam.
+    _scanner_room(api, db)
     assoc = _assoc(gateway)
     assert assoc.is_established
     assert assoc.send_c_echo().Status == 0x0000
@@ -44,7 +48,6 @@ def test_echo_worklist_and_mpps_over_the_network(day, api, db, dicom_gateway):
     assert "PatientWeight" not in items[0]  # only the requested keys come back
     first = items[0]
 
-    _scanner_room(api, db)
     assoc = _assoc(gateway)
     create = _n_create(first.AccessionNumber)
     create.PatientName, create.PatientBirthDate = "DOE^JOHN", "19500101"  # what a console might add

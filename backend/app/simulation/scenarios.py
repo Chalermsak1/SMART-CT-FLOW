@@ -23,7 +23,7 @@ from app.models import (
     PredictionResult, PreparationTask, QueueEntry, RoleDef, ScanSession, ScheduleApproval, ScheduleAssignment,
     ScheduleHead, SchedulePlan, ShadowResult, SimState, SimTruth, TransferCase, User,
 )
-from app.scheduler.heuristic import greedy_schedule
+from app.scheduler.heuristic import pack_day
 from app.scheduler.state import OpsState, machine_specs
 from app.scheduler.types import Job, JobDuration, MachineState
 from app.services import transfers as T
@@ -33,7 +33,6 @@ from app.services.predictions import predict_exam, refresh_estimates
 from app.simulation.synthetic import REFERRING, RECEIVING, generate_cohort, generate_transfer, make_profile
 
 SEED_START_MIN = 7 * 60 + 30
-DAY_PLAN_SLACK = 1.08
 
 SCENARIOS: dict[str, dict] = {
     "normal": {"n": 95, "description": "Normal operations: 95 patients, 2 morning emergencies, 5 transfers"},
@@ -240,16 +239,17 @@ def reset_day(db: Session, *, scenario: str = "normal", seed: int | None = None,
                                     mobility=pat.mobility, weight_kg=pat.weight_kg)
             if ok:
                 pr = predict_exam(exam, pat, mid)
-                durs[mid] = JobDuration(pr.p50, pr.p50 * DAY_PLAN_SLACK, pr.p90, pr.phases.get("pre_scan", {}).get("p50", 0))
+                durs[mid] = JobDuration(pr.p50, pr.p50, pr.p90, pr.phases.get("pre_scan", {}).get("p50", 0))
         jobs.append(Job(exam_id=exam.id, label=pat.pseudo_id, protocol=exam.protocol_code, contrast=exam.contrast,
                         priority=exam.priority, category=pat.category, mobility=pat.mobility, isolation=pat.isolation,
                         weight_kg=pat.weight_kg, release=release, durations=durs,
                         preferred_machine=C.lane_machine(exam.preferred_lane)))
-    sol = greedy_schedule(jobs, machines, C.OPERATING_START_MIN, quantile="p80", ordered=True)
+    sol, slack = pack_day(jobs, machines, C.OPERATING_START_MIN)  # planned room time = P50 x slack
     sol.status = "BASELINE_GREEDY"
     state = OpsState(now=now, machines=machines, jobs=jobs, exams={e.id: e for e, _ in exams}, specs=specs)
     plan = S.create_plan(db, state=state, sol=sol, kind="baseline", user=radtech,
-                         reason=f"Baseline booking plan — {n} synthetic patients, predicted-duration packing")
+                         reason=f"Baseline booking plan — {n} synthetic patients, predicted-duration packing "
+                                f"(P50 x {slack:.2f})")
     S.approve(db, plan_id=plan.id, user=radtech, expected_version=0, now=now,
               comment="Baseline booking approved (synthetic seed)")
     for exam, ex in exams:

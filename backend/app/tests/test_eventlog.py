@@ -82,10 +82,13 @@ def test_live_process_mining_output_is_unchanged_by_the_shared_scoring(day, db):
     now = sim_now(db)
     out = A.process_mining(A.load_day(db, now), now)
     got = [(s["id"], s["n"], s["mean"], s["p50"], s["p90"], s["score"], s["bottleneck"]) for s in out["stages"]]
-    assert out["patients"] == 15 and out["bottleneck"] == "pre_scan_check"
-    assert got == [("pre_scan_check", 15, 7.22, 4.63, 18.13, 1.36, True), ("prep_bay", 12, 5.96, 4.82, 11.19, 0.699, False),
-                   ("positioning", 13, 4.12, 3.31, 6.47, 0.971, False), ("scan", 12, 3.99, 3.51, 6.24, 0.669, False),
-                   ("turnover", 12, 2.53, 2.35, 3.41, 0.512, False)]
+    # Pinned on the seeded day's plan, so planner changes move it while the scoring code stays the same. Re-pinned
+    # when the planner stopped holding a room idle for a late-ready transfer, and again when the day plan began
+    # turning spare hours into slack (pack_day: P50 x 1.25 here instead of x 1.08, so fewer patients by 10:00).
+    assert out["patients"] == 23 and out["bottleneck"] == "pre_scan_check"
+    assert got == [("pre_scan_check", 23, 6.3, 4.63, 15.12, 1.134, True), ("prep_bay", 19, 5.61, 4.07, 12.71, 0.795, False),
+                   ("positioning", 20, 3.2, 2.87, 5.5, 0.826, False), ("scan", 20, 3.91, 3.51, 6.12, 0.655, False),
+                   ("turnover", 20, 2.96, 2.38, 3.91, 0.592, False)]
 
 
 SEPSIS = __import__("pathlib").Path(__file__).resolve().parents[2] / ".cache" / "datasets" / "sepsis" / "sepsis.xes.gz"

@@ -110,6 +110,21 @@ Needs the gateway: start the backend with `SMARTCT_DICOM_ENABLED=true` (details:
 Say it plainly when presenting: this was tested with the dcm4che, dcmtk and pynetdicom toolkits, not with a
 real scanner.
 
+### J. Measured benefit and how sure we are
+1. Open **Digital Twin** and scroll to **Measured benefit across 200 simulated days per scenario** (any
+   signed-in role). It starts on the conservative comparison: a *strong* traditional department that already
+   has a prep bay, moves patients to an idle room and triages faster, so the difference is what the software
+   adds.
+2. The three tiles give the mean difference per day with its 95% interval and the share of days smart was
+   better. Switch **High volume** to show where it is worse (routine waits), and **Typical traditional** for
+   the larger gap against a department without those process changes.
+3. Each table row has a strip of single days (dots) with the 95% interval of the mean (bar) and zero (dashed);
+   hover or focus it for the numbers. Below: how often the P80/P90 predictions held against their targets, and
+   what happens if real durations run 10% shorter or 20% longer than predicted.
+4. **Re-run on 50 new days** (`analytics:run`: radtech, radiologist, analyst) simulates every scenario again on
+   fresh seeds in about 4 seconds; **Show the stored 200-day study** goes back. Method and full results:
+   [BENEFIT.md](BENEFIT.md).
+
 ## 3. Automated checks
 
 ```bash
@@ -117,12 +132,13 @@ npm test                                       # frontend unit tests (Vitest)
 npm run lint && npm run build
 cd backend && SMARTCT_ENVIRONMENT=test .venv/bin/python -m pytest -q
 cd backend && python scripts/run_scenarios.py  # every scenario end to end: KPIs + prediction coverage
+cd backend && python scripts/benefit_study.py  # 200 days per scenario, smart vs two baselines (docs/BENEFIT.md)
 ```
 
 Browser checks (headless Chromium via `playwright-core`; first run `npx playwright-core install chromium-headless-shell`):
 
 ```bash
-E2E_BASE=http://localhost:5173/ npm run e2e:backend   # walkthroughs A–G against a running backend
+E2E_BASE=http://localhost:5173/ npm run e2e:backend   # walkthroughs A–G and J against a running backend
 E2E_BASE=http://localhost:5173/ npm run e2e:a11y      # axe-core WCAG 2.2 A/AA on every view
 SMARTCT_API_URL=http://localhost:9 npx vite --port 5174 &
 E2E_BASE=http://localhost:5174/ npm run e2e:demo      # the 14 offline-demo acceptance checks

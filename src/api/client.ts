@@ -3,6 +3,7 @@
 import type {
   AccuracyReport,
   AuthUser,
+  BenefitStudy,
   DurationPrediction,
   EmergencyCaseResponse,
   EtaPrediction,
@@ -161,6 +162,8 @@ export const api = {
   accuracy: () => request<AccuracyReport>(v1('/ai/accuracy')),
 
   simulate: (body: Record<string, unknown>) => request<SimulateResponse>(v1('/analytics/simulate'), { method: 'POST', body, timeoutMs: 60_000 }),
+  benefit: () => request<BenefitStudy>(v1('/analytics/benefit')),
+  rerunBenefit: (days: number, firstSeed: number) => request<BenefitStudy>(v1('/analytics/benefit/run'), { method: 'POST', body: { days, first_seed: firstSeed }, timeoutMs: 120_000 }),
   processMining: (windowMin?: number) => request<ProcessMiningResponse>(v1(`/analytics/process-mining${windowMin ? `?window_min=${windowMin}` : ''}`)),
 
   shadowRun: (body: ShadowRunRequest) => request<ShadowResult>(v1('/shadow/run'), { method: 'POST', body, timeoutMs: 120_000 }),

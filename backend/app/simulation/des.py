@@ -23,10 +23,10 @@ from dataclasses import asdict, dataclass, field
 import numpy as np
 
 from app.ai.duration import BaselineDurationModel, DurationInput
-from app.ai.eta import internal_prep, predict_eta
+from app.ai.eta import EtaPrediction, internal_prep, predict_eta
 from app.core import catalog as C
 from app.scheduler.emergency import analyse
-from app.scheduler.heuristic import greedy_schedule
+from app.scheduler.heuristic import greedy_schedule, pack_day
 from app.scheduler.types import Job, JobDuration, MachineState
 from app.simulation.synthetic import SynthExam, generate_cohort, generate_emergencies
 
@@ -36,7 +36,7 @@ TRAD_TRANSPORT_MIN = 4.0
 TRAD_UNBRIEFED_EXTRA = 1.5
 APPROVAL_LATENCY_MIN = 1.0
 MANUAL_TRANSFER_COORDINATION_MIN = 10.0
-DAY_PLAN_SLACK = 1.08
+DOWNTIME_APPROVAL_MIN = 2.0  # smart: the downtime re-plan is proposed at once and approved by staff
 
 
 @dataclass
@@ -49,6 +49,38 @@ class DesConfig:
     seed: int = 9520
     contrast_bias: float = 0.0
     transfer_share: float = 0.05
+    # Unplanned outage (room, start, end) in simulated minutes. A patient already in the room finishes; nobody new
+    # starts there until it ends. Each policy learns of it after its own reaction time.
+    downtime: tuple[str, float, float] | None = None
+    # True room times are this multiple of the generated ones while predictions stay as they are: prediction error.
+    duration_bias: float = 1.0
+
+
+@dataclass(frozen=True)
+class TraditionalBaseline:
+    """A traditional department without Smart CT Flow (what the smart policy is compared against)."""
+
+    name: str
+    label: str
+    slot_min: float = TRAD_SLOT_MIN  # fixed appointment slots
+    triage_min: float = TRAD_TRIAGE_MIN  # emergency: triage, then transport, before the first free room
+    transport_min: float = TRAD_TRANSPORT_MIN
+    prep_bay: bool = False  # IV placed outside the scanner room
+    idle_room_helps: bool = False  # an idle room takes ready patients waiting for the other one
+    transfer_coordination_min: float = MANUAL_TRANSFER_COORDINATION_MIN
+    manual_replan_on_downtime: bool = False  # staff re-arrange both rooms' lists by hand when a room breaks
+    downtime_react_min: float = 15.0  # until staff act on a breakdown
+
+    def describe(self) -> dict:
+        return asdict(self)
+
+
+# The traditional policy the Digital Twin compares against.
+TYPICAL = TraditionalBaseline("typical", "Typical traditional department")
+# A well-run department without this software: the process changes any department can make (prep bay, staff moving
+# patients to an idle room, faster emergency triage) are credited to it, so what remains is what the software adds.
+STRONG = TraditionalBaseline("strong", "Strong traditional department (no software)", triage_min=TRAD_TRIAGE_MIN / 2,
+                             prep_bay=True, idle_room_helps=True, manual_replan_on_downtime=True)
 
 
 @dataclass
@@ -87,6 +119,7 @@ class DesPolicy:
     emergency_mode: str  # first_free | routed
     hold_for_emergency: bool
     lane_tolerance: float = C.LANE_TOLERANCE_MIN
+    replan_on_downtime: bool = False  # when the outage is acted on, re-plan the waiting patients across rooms
 
 
 @dataclass
@@ -135,7 +168,7 @@ def _pred(ex: SynthExam, mid: str, *, iv_in_room: bool) -> tuple[float, float, f
     return p.p50, p.p80, p.phases.get("pre_scan", {}).get("p50", 0.0)
 
 
-def make_item(ex: SynthExam, *, prep_bay: bool, unbriefed_extra: float = 0.0) -> DesItem:
+def make_item(ex: SynthExam, *, prep_bay: bool, unbriefed_extra: float = 0.0, bias: float = 1.0) -> DesItem:
     iv_room = ex.iv_in_room(prep_bay=prep_bay)
     allowed, occ, pre, p50, ppre = [], {}, {}, {}, {}
     for mid, spec in _SPECS.items():
@@ -145,8 +178,8 @@ def make_item(ex: SynthExam, *, prep_bay: bool, unbriefed_extra: float = 0.0) ->
             continue
         allowed.append(mid)
         t = ex.truth.occupancy(spec, ex.protocol, iv_in_room=iv_room)
-        occ[mid] = t["total"] + unbriefed_extra
-        pre[mid] = t["positioning"] + t["setup"] + unbriefed_extra
+        occ[mid] = t["total"] * bias + unbriefed_extra
+        pre[mid] = (t["positioning"] + t["setup"]) * bias + unbriefed_extra
         a, _, c = _pred(ex, mid, iv_in_room=iv_room)
         p50[mid], ppre[mid] = a, c
     return DesItem(
@@ -188,7 +221,8 @@ def predicted_prep_lead(ex: SynthExam, *, prep_bay: bool) -> float:
 def run_des(items: dict[int, DesItem], queues: dict[str, list[int]], policy: DesPolicy, *, now: float,
             emergencies: list[DesItem], emergency_delay: dict[str, float],
             machine_free: dict[str, float] | None = None,
-            last: dict[str, tuple[str | None, bool | None]] | None = None) -> DesResult:
+            last: dict[str, tuple[str | None, bool | None]] | None = None,
+            down: tuple[str, float, float] | None = None, down_react: float = 0.0) -> DesResult:
     specs = _SPECS
     free = {m: (machine_free or {}).get(m, now) for m in specs}
     pred_free = dict(free)
@@ -208,6 +242,18 @@ def run_des(items: dict[int, DesItem], queues: dict[str, list[int]], policy: Des
         heapq.heappush(heap, (max(now, e.door or now), next(counter), "door", e.key))
     em_by_key = {e.key: e for e in emergencies}
     em_ready: dict[tuple[int, str], float] = {}
+    down_m, down_s, down_e = down if down else (None, 0.0, 0.0)
+    known_down = False  # the policy has acted on the outage
+    if down:
+        heapq.heappush(heap, (down_s + down_react, next(counter), "down_known", down_m))
+
+    def is_down(m: str, t: float) -> bool:
+        return m == down_m and down_s - 1e-9 <= t < down_e - 1e-9
+
+    def known_free(m: str, t: float) -> float:
+        """Earliest the policy believes room m can take someone, from its own estimates."""
+        f = max(t, pred_free[m]) if free[m] > t else t
+        return max(f, down_e) if known_down and m == down_m and t < down_e else f
 
     def ready_em(e: DesItem, m: str) -> float:
         return em_ready.get((e.key, m), (e.door or now) + emergency_delay.get(m, 0.0))
@@ -247,18 +293,35 @@ def run_des(items: dict[int, DesItem], queues: dict[str, list[int]], policy: Des
         for m, spec in specs.items():
             busy = free[m] > t
             ahead = sum(x.pred_p50[m] for x in assigned[m])
-            states[m] = MachineState(spec=spec, available_at=max(t, pred_free[m] if busy else t) + ahead,
-                                     available_p90=max(t, pred_free[m] * 1.0 if busy else t) + ahead + (1.5 if busy else 0.0),
+            states[m] = MachineState(spec=spec, available_at=known_free(m, t) + ahead,
+                                     available_p90=known_free(m, t) + ahead + (1.5 if busy else 0.0),
                                      last_protocol=lastp[m][0], last_contrast=lastp[m][1],
                                      active_exam_id=1 if busy else None)
         res = analyse(job, states, t)
         return res.recommended_machine or e.allowed[0]
 
+    def replan(t: float) -> None:
+        """The downtime re-plan: waiting patients, in planned order, re-assigned across rooms from the predictions
+        (the broken room counts as free when its outage is expected to end)."""
+        pending = sorted((items[k] for q in queues.values() for k in q if k not in started),
+                         key=lambda it: (it.appointment if it.appointment is not None else it.ready, it.key))
+        jobs = [Job(exam_id=it.key, label=it.label, protocol=it.protocol, contrast=it.contrast, priority=it.priority,
+                    category=it.category, mobility=it.mobility, isolation=it.isolation, weight_kg=it.weight_kg,
+                    release=t, preferred_machine=it.preferred,
+                    durations={m: JobDuration(it.pred_p50[m], it.pred_p50[m], it.pred_p50[m], it.pred_pre_scan[m])
+                               for m in it.allowed})
+                for it in pending]
+        states = {m: MachineState(spec=spec, available_at=known_free(m, t), available_p90=known_free(m, t),
+                                  last_protocol=lastp[m][0], last_contrast=lastp[m][1]) for m, spec in specs.items()}
+        sol = greedy_schedule(jobs, states, t, quantile="p50", ordered=True, lane_tolerance=policy.lane_tolerance)
+        for m in specs:
+            queues[m] = [p.exam_id for p in sol.machine_sequence(m)]
+
     def lane_candidate(m: str, t: float) -> DesItem | None:
         for o in specs:
             if o == m:
                 continue
-            est = max(pred_free[o], t)
+            est = max(pred_free[o], t, down_e if known_down and o == down_m and t < down_e else t)
             for k in queues[o]:
                 it = items[k]
                 if it.ready > t:
@@ -270,6 +333,21 @@ def run_des(items: dict[int, DesItem], queues: dict[str, list[int]], policy: Des
 
     while heap:
         t, _, kind, x = heapq.heappop(heap)
+        if kind == "down_known":
+            known_down = True
+            pred_free[x] = max(pred_free[x], down_e)
+            if policy.emergency_mode == "routed":  # re-route emergencies waiting for the broken room
+                for e in list(assigned[x]):
+                    assigned[x].remove(e)
+                    m2 = route(e, t)
+                    assigned[m2].append(e)
+                    heapq.heappush(heap, (max(t, free[m2], ready_em(e, m2)), next(counter), "machine", m2))
+            if policy.replan_on_downtime:
+                replan(t)
+            for m2 in specs:
+                if m2 != x:
+                    heapq.heappush(heap, (max(t, free[m2]), next(counter), "machine", m2))
+            continue
         if kind == "door":
             e = em_by_key[x]
             if policy.emergency_mode == "routed":
@@ -284,6 +362,9 @@ def run_des(items: dict[int, DesItem], queues: dict[str, list[int]], policy: Des
             continue
         m = x
         if free[m] > t + 1e-9:
+            continue
+        if is_down(m, t):
+            heapq.heappush(heap, (down_e, next(counter), "machine", m))
             continue
         ems = assigned[m] if policy.emergency_mode == "routed" else [e for e in pool if m in e.allowed]
         ready_now = [e for e in ems if ready_em(e, m) <= t + 1e-9]
@@ -340,7 +421,7 @@ TRADITIONAL = DesPolicy("traditional", skip_ahead=False, lane_assist=False, emer
 
 def smart_policy(lane_splitting: bool) -> DesPolicy:
     return DesPolicy("smart", skip_ahead=True, lane_assist=lane_splitting, emergency_mode="routed",
-                     hold_for_emergency=True)
+                     hold_for_emergency=True, replan_on_downtime=True)
 
 
 @dataclass
@@ -367,36 +448,47 @@ def build_day(cfg: DesConfig) -> Day:
     return Day(cfg, exams, ems)
 
 
-def _transfer_arrival(ex: SynthExam, *, synced: bool) -> float:
+def _transfer_arrival(ex: SynthExam, *, synced: bool,
+                      coordination_min: float = MANUAL_TRANSFER_COORDINATION_MIN) -> float:
     tr = ex.transfer
     assert tr is not None
-    depart = tr.planned_departure if synced else tr.planned_departure + MANUAL_TRANSFER_COORDINATION_MIN
+    depart = tr.planned_departure if synced else tr.planned_departure + coordination_min
     return depart + tr.travel_minutes()
 
 
-def simulate_traditional(day: Day) -> DesResult:
+def _transfer_eta(ex: SynthExam, cfg: DesConfig) -> EtaPrediction:
+    """The CT-ready prediction the smart policy plans a transfer with, made when the referral is requested."""
+    tr = ex.transfer
+    assert tr is not None
+    prep = internal_prep(pre_registered=cfg.eta_sync, contrast=ex.contrast, iv_in_situ=ex.patient.iv_in_situ)
+    return predict_eta(now=tr.request_at, distance_km=tr.distance_km, progress_km=0.0, departed_at=None,
+                       planned_departure=tr.planned_departure, prep=prep)
+
+
+def simulate_traditional(day: Day, base: TraditionalBaseline = TYPICAL) -> DesResult:
+    bias = day.cfg.duration_bias
     items: dict[int, DesItem] = {}
     queues: dict[str, list[int]] = {"CT-1": [], "CT-2": []}
     arrivals: list[tuple[SynthExam, float]] = []
     slot_n = {"CT-1": 0, "CT-2": 0}
     transfers = [e for e in day.exams if e.transfer]
     for ex in day.exams:
-        it = make_item(ex, prep_bay=False)
+        it = make_item(ex, prep_bay=base.prep_bay, bias=bias)
         # Classic static split: contrast (and ICU) on CT-2, everything else on CT-1.
         m = "CT-2" if (ex.contrast or ex.patient.category == "ICU" or "CT-1" not in it.allowed) else "CT-1"
         it.planned_machine = m
         if ex.transfer:
-            arrival = _transfer_arrival(ex, synced=False)
+            arrival = _transfer_arrival(ex, synced=False, coordination_min=base.transfer_coordination_min)
             it.appointment = None
         else:
-            slot = C.OPERATING_START_MIN + TRAD_SLOT_MIN * slot_n[m]
+            slot = C.OPERATING_START_MIN + base.slot_min * slot_n[m]
             slot_n[m] += 1
             it.appointment = slot
             arrival = slot - (30.0 if ex.patient.category == "OPD" else 15.0) + ex.truth.lateness
         it.arrival = arrival
         items[it.key] = it
         arrivals.append((ex, arrival))
-    chain = prep_chain(arrivals, prep_bay=False)
+    chain = prep_chain(arrivals, prep_bay=base.prep_bay)
     for ex in day.exams:
         it = items[ex.index]
         ready, active = chain[ex.index]
@@ -409,34 +501,36 @@ def simulate_traditional(day: Day) -> DesResult:
         lane = [it for it in items.values() if it.planned_machine == m]
         lane.sort(key=lambda it: it.appointment if it.appointment is not None else it.ready)
         queues[m] = [it.key for it in lane]
-    ems = [make_item(e, prep_bay=False, unbriefed_extra=TRAD_UNBRIEFED_EXTRA) for e in day.emergencies]
+    ems = [make_item(e, prep_bay=base.prep_bay, unbriefed_extra=TRAD_UNBRIEFED_EXTRA, bias=bias)
+           for e in day.emergencies]
     for e in ems:
         e.arrival = e.door or 0
-    delay = {m: TRAD_TRIAGE_MIN + TRAD_TRANSPORT_MIN for m in _SPECS}
-    res = run_des(items, queues, TRADITIONAL, now=C.OPERATING_START_MIN - 60, emergencies=ems, emergency_delay=delay)
+    delay = {m: base.triage_min + base.transport_min for m in _SPECS}
+    policy = TRADITIONAL if base == TYPICAL else DesPolicy(
+        "traditional_" + base.name, skip_ahead=False, lane_assist=base.idle_room_helps, emergency_mode="first_free",
+        hold_for_emergency=False, replan_on_downtime=base.manual_replan_on_downtime)
+    res = run_des(items, queues, policy, now=C.OPERATING_START_MIN - 60, emergencies=ems, emergency_delay=delay,
+                  down=day.cfg.downtime, down_react=base.downtime_react_min)
     res.metrics = compute_metrics(res, len(transfers))
     return res
 
 
 def plan_smart(day: Day) -> tuple[dict[int, DesItem], dict[str, list[int]], dict[int, float]]:
     cfg = day.cfg
-    items = {ex.index: make_item(ex, prep_bay=cfg.prep_bay) for ex in day.exams}
+    items = {ex.index: make_item(ex, prep_bay=cfg.prep_bay, bias=cfg.duration_bias) for ex in day.exams}
     specs = _SPECS
     jobs = []
     for ex in day.exams:
         it = items[ex.index]
         release = float(C.OPERATING_START_MIN)
         if ex.transfer:
-            tr = ex.transfer
-            prep = internal_prep(pre_registered=cfg.eta_sync, contrast=ex.contrast, iv_in_situ=ex.patient.iv_in_situ)
-            eta = predict_eta(now=tr.request_at, distance_km=tr.distance_km, progress_km=0.0, departed_at=None,
-                              planned_departure=tr.planned_departure, prep=prep)
+            eta = _transfer_eta(ex, cfg)
             release = eta.ct_ready_p80 if cfg.eta_sync else eta.ct_ready_p80 + MANUAL_TRANSFER_COORDINATION_MIN
         durs = {}
         for m in it.allowed:
             p50, p80, pre = _pred(ex, m, iv_in_room=ex.iv_in_room(prep_bay=cfg.prep_bay))
-            # Day-plan packing value: P50 x slack (dense booking; live re-optimisation uses P80).
-            durs[m] = JobDuration(p50, p50 * DAY_PLAN_SLACK, p80 * 1.15, pre)
+            # The day plan packs P50 x slack (set by pack_day); live re-optimisation uses P80.
+            durs[m] = JobDuration(p50, p50, p80 * 1.15, pre)
         jobs.append(Job(exam_id=ex.index, label=it.label, protocol=ex.protocol, contrast=ex.contrast,
                         priority=ex.priority, category=ex.patient.category, mobility=ex.patient.mobility,
                         isolation=ex.patient.isolation, weight_kg=ex.patient.weight_kg, release=release,
@@ -444,12 +538,9 @@ def plan_smart(day: Day) -> tuple[dict[int, DesItem], dict[str, list[int]], dict
                         fixed_machine=None if cfg.lane_splitting else (it.preferred if it.preferred in it.allowed else None)))
     # Emergency buffer capacity: reserve expected emergency minutes by planning against slightly inflated durations.
     buffer = 1.0 + 0.012 * cfg.emergencies
-    for j in jobs:
-        for d in j.durations.values():
-            d.p80 *= buffer
     machines = {m: MachineState(spec=s, available_at=C.OPERATING_START_MIN, available_p90=C.OPERATING_START_MIN)
                 for m, s in specs.items()}
-    sol = greedy_schedule(jobs, machines, C.OPERATING_START_MIN, quantile="p80", ordered=True)
+    sol, _ = pack_day(jobs, machines, C.OPERATING_START_MIN, extra=buffer)
     queues = {m: [p.exam_id for p in sol.machine_sequence(m)] for m in specs}
     starts = {p.exam_id: p.start for p in sol.placements}
     for p in sol.placements:
@@ -480,12 +571,12 @@ def simulate_smart(day: Day) -> DesResult:
             ready += reg
             active += reg
         it.ready, it.active_prep = ready, active
-    ems = [make_item(e, prep_bay=cfg.prep_bay) for e in day.emergencies]
+    ems = [make_item(e, prep_bay=cfg.prep_bay, bias=cfg.duration_bias) for e in day.emergencies]
     for e in ems:
         e.arrival = e.door or 0
     delay = {m: APPROVAL_LATENCY_MIN + s.transport_from_ed_min for m, s in _SPECS.items()}
     res = run_des(items, queues, smart_policy(cfg.lane_splitting), now=C.OPERATING_START_MIN - 60,
-                  emergencies=ems, emergency_delay=delay)
+                  emergencies=ems, emergency_delay=delay, down=cfg.downtime, down_react=DOWNTIME_APPROVAL_MIN)
     res.metrics = compute_metrics(res, sum(1 for e in day.exams if e.transfer))
     return res
 
@@ -536,6 +627,34 @@ def compute_metrics(res: DesResult, n_transfers: int = 0) -> dict:
         "machines": per_machine,
         "n_transfers": n_transfers,
     }
+
+
+def prediction_coverage(day: Day, res: DesResult) -> dict:
+    """How often the predictions the smart policy planned with held against the simulated truth.
+
+    duration: true room time of each routine exam <= its predicted P80 / P90 on the room it was scanned in;
+    eta: a transfer's actual CT-ready time <= the CT-ready P80 / P90 predicted when the referral was requested.
+    """
+    by = {ex.index: ex for ex in day.exams}
+    out = {"duration_n": 0, "duration_p80": 0, "duration_p90": 0, "eta_n": 0, "eta_p80": 0, "eta_p90": 0}
+    for r in res.records:
+        if r.is_emergency:
+            continue
+        ex = by[r.key]
+        p = _MODEL.predict(DurationInput(protocol=ex.protocol, contrast=ex.contrast, mobility=ex.patient.mobility,
+                                         category=ex.patient.category, isolation=ex.patient.isolation,
+                                         machine_id=r.machine, iv_in_room=ex.iv_in_room(prep_bay=day.cfg.prep_bay),
+                                         emergency_type=ex.emergency_type, prior_room_min=ex.patient.prior_room_min,
+                                         weight_kg=ex.patient.weight_kg))
+        out["duration_n"] += 1
+        out["duration_p80"] += int(r.occupancy <= p.p80 + 1e-9)
+        out["duration_p90"] += int(r.occupancy <= p.p90 + 1e-9)
+        if ex.transfer:
+            eta = _transfer_eta(ex, day.cfg)
+            out["eta_n"] += 1
+            out["eta_p80"] += int(r.ready <= eta.ct_ready_p80 + 1e-9)
+            out["eta_p90"] += int(r.ready <= eta.ct_ready_p90 + 1e-9)
+    return out
 
 
 def compare(cfg: DesConfig) -> dict:

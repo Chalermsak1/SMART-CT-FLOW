@@ -424,6 +424,60 @@ export interface SimulateResponse {
   delta: Record<string, { traditional: number; smart: number; change: number; change_pct: number | null }>;
 }
 
+/** One metric's paired comparison over simulated days (smart minus traditional; negative = smart better). */
+export interface BenefitMetricSummary {
+  n: number;
+  baseline_mean?: number;
+  smart_mean?: number;
+  diff_mean?: number;
+  diff_ci95?: [number, number];
+  daily_p10?: number;
+  daily_p50?: number;
+  daily_p90?: number;
+  better_share?: number;
+  worse_share?: number;
+  pct_change?: number | null;
+  pct_ci95?: [number, number] | null;
+}
+
+export type BenefitBaseline = 'strong' | 'typical';
+
+export interface BenefitCoverage {
+  duration_n: number;
+  duration_p80: number | null;
+  duration_p90: number | null;
+  eta_n: number;
+  eta_p80: number | null;
+  eta_p90: number | null;
+}
+
+export interface BenefitSection {
+  label: string;
+  description?: string;
+  bias?: number;
+  summary: Record<BenefitBaseline, Record<string, BenefitMetricSummary>>;
+  coverage: BenefitCoverage;
+  /** per metric, each day's smart minus traditional (null when the day had no such event) */
+  daily_diff: Record<BenefitBaseline, Record<string, (number | null)[]>>;
+}
+
+export interface BenefitStudy {
+  meta: {
+    source: 'stored' | 'live';
+    days: number;
+    seeds: [number, number];
+    simulated_days: number;
+    elapsed_s: number;
+    unserved_total: number;
+    synthetic_profile: string;
+    synthetic_profile_current: string;
+    metrics: Record<string, { label: string; unit: string; lower_is_better: boolean }>;
+    baselines: Record<BenefitBaseline, { label: string; slot_min: number; triage_min: number; transport_min: number; prep_bay: boolean; idle_room_helps: boolean; manual_replan_on_downtime: boolean; downtime_react_min: number }>;
+  };
+  scenarios: Record<string, BenefitSection>;
+  sensitivity: Record<string, BenefitSection>;
+}
+
 export interface ProcessMiningResponse {
   patients: number;
   stages: { id: string; label: string; target: number; n: number; mean: number | null; p50: number | null; p90: number | null; score: number; bottleneck: boolean }[];
