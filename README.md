@@ -120,13 +120,13 @@ runs late, and an emergency can end up waiting for a free room.
 
 ```mermaid
 flowchart LR
-    A["🗂️ Orders, referrals<br/>and pre-alerts"] --> B["⏱️ Predict room time<br/>P50 · P80 · P90"]
-    B --> C["📅 Optimiser proposes<br/>a schedule version"]
-    C --> D{"✅ Authorised staff<br/>approve?"}
-    D -- "approve" --> E["🏥 Live queue<br/>and CT rooms"]
-    D -- "reject" --> C
-    E --> F["🩻 Room progress<br/>scanner (DICOM MPPS) or simulation"]
-    F --> G["📈 Learn from completed scans<br/>recalibrate the ranges"]
+    A["🗂️ Orders and<br/>pre-alerts"] --> B["⏱️ Predict<br/>room time"]
+    B --> C["📅 Propose<br/>a schedule"]
+    C --> D{"✅ Staff<br/>approve?"}
+    D -- "yes" --> E["🏥 Live queue<br/>and CT rooms"]
+    D -- "no" --> C
+    E --> F["🩻 Room<br/>progress"]
+    F --> G["📈 Learn from<br/>completed scans"]
     G --> B
     classDef step fill:#E8F2FC,stroke:#0B6BCB,color:#06223F
     classDef human fill:#DCFCE7,stroke:#15803D,color:#052E16
@@ -134,8 +134,9 @@ flowchart LR
     class D human
 ```
 
-Every schedule is an immutable, audited version: a change is proposed, approved by someone with the right
-role, and can be rolled back. **Shadow Mode** runs the optimiser beside the live schedule and only reports what
+Room time is predicted as a range (P50 · P80 · P90); room progress comes from the scanner (DICOM MPPS) or the
+simulation, and completed scans recalibrate the ranges. Every schedule is an immutable, audited version: a
+change is proposed, approved by someone with the right role, and can be rolled back. **Shadow Mode** runs the optimiser beside the live schedule and only reports what
 it would have done.
 
 ### 🚨 The emergency path
