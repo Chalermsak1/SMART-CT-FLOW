@@ -111,11 +111,12 @@ def _items_from_db(db: Session, now: SimNow, state) -> tuple[dict[int, D.DesItem
     return items, emergencies, machine_free, last
 
 
-def _replay(items, emergencies, queues, machine_free, last, now: SimNow) -> D.DesResult:  # noqa: ANN001
-    delay = {m: s.transport_from_ed_min for m, s in D._SPECS.items()}
+def _replay(items, emergencies, queues, machine_free, last, now: SimNow, specs) -> D.DesResult:  # noqa: ANN001
+    """Replay both schedules on the department's live rooms (however many it has)."""
+    delay = {m: s.transport_from_ed_min for m, s in specs.items()}
     res = D.run_des({k: v for k, v in items.items()}, queues, D.smart_policy(True), now=now.minute,
-                    emergencies=emergencies, emergency_delay=delay, machine_free=machine_free, last=last)
-    res.metrics = D.compute_metrics(res)
+                    emergencies=emergencies, emergency_delay=delay, machine_free=machine_free, last=last, specs=specs)
+    res.metrics = D.compute_metrics(res, specs=specs)
     return res
 
 
@@ -145,8 +146,8 @@ def run_live_shadow(*, strategy: str, user: User | None, read_db: Session, write
     for qs in (op_queues, sh_queues):
         for m in qs:
             qs[m] = [k for k in qs[m] if k in items]
-    op = _replay(items, ems, op_queues, free, last, now)
-    sh = _replay(items, ems, sh_queues, free, last, now)
+    op = _replay(items, ems, op_queues, free, last, now, state.specs)
+    sh = _replay(items, ems, sh_queues, free, last, now, state.specs)
     planned_sh = {p.exam_id: p.start for p in sol.placements}
 
     def adherence(res: D.DesResult, planned: dict[int, float | None]) -> float | None:

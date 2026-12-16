@@ -158,7 +158,12 @@ little, and doing the readiness work before arrival gains most (`docs/HOSPITAL_F
    call-in for CT-2. Hours and targets are read-only for this role.
 3. Every change is versioned (two people saving at once: the second is refused and reloads) and audited
    (`GET /api/v1/audit?action=machine.settings` or `department.settings`).
-4. **Tune predictions with your own room times.** As `analyst`, press **Use the synthetic example** (or choose a
+4. **Add a CT room.** As `radiologist` (or `admin`), fill **Add a CT room**: *Room id* `CT-3`, a name, *Works like*
+   Complex, *Scanner AE title* `CT3`, then **Add room**. It appears in the rooms list and on the live view. Press
+   **Re-optimize** in Schedule Approvals and approve: CT-3 gets its own queue and the simulation scans in it.
+   **Remove CT-3** works only while it is unused; once it has history, take it out of service instead. To get back
+   to two rooms after using it, **Reset** the day and then remove it.
+5. **Tune predictions with your own room times.** As `analyst`, press **Use the synthetic example** (or choose a
    CSV export): the card shows how many rows were used, the fit on the earlier 70% and the check on the later 30%
    (typical error, bias, P80/P90 coverage, today's model vs with your data). **Apply to predictions** makes it the
    starting point of live recalibration; **Stop using it** removes it. A file with an HN or name column is

@@ -236,8 +236,10 @@ def run_des(items: dict[int, DesItem], queues: dict[str, list[int]], policy: Des
             emergencies: list[DesItem], emergency_delay: dict[str, float],
             machine_free: dict[str, float] | None = None,
             last: dict[str, tuple[str | None, bool | None]] | None = None,
-            down: tuple[str, float, float] | None = None, down_react: float = 0.0) -> DesResult:
-    specs = _SPECS
+            down: tuple[str, float, float] | None = None, down_react: float = 0.0,
+            specs: dict[str, C.MachineSpec] | None = None) -> DesResult:
+    """``specs``: the rooms to simulate; the benefit study uses the two reference rooms, Shadow Mode the live ones."""
+    specs = specs or _SPECS
     free = {m: (machine_free or {}).get(m, now) for m in specs}
     pred_free = dict(free)
     lastp = {m: (last or {}).get(m, (None, None)) for m in specs}
@@ -597,7 +599,7 @@ def simulate_smart(day: Day) -> DesResult:
     return res
 
 
-def compute_metrics(res: DesResult, n_transfers: int = 0) -> dict:
+def compute_metrics(res: DesResult, n_transfers: int = 0, specs: dict[str, C.MachineSpec] | None = None) -> dict:
     recs = res.records
     routine = [r for r in recs if not r.is_emergency]
     ems = [r for r in recs if r.is_emergency]
@@ -607,7 +609,7 @@ def compute_metrics(res: DesResult, n_transfers: int = 0) -> dict:
     start = C.OPERATING_START_MIN
     span = max(1e-6, day_end - start)
     per_machine = {}
-    for m in _SPECS:
+    for m in specs or _SPECS:
         mr = [r for r in recs if r.machine == m]
         busy = sum(r.room_out - r.room_in + r.changeover for r in mr)
         end = max((r.room_out for r in mr), default=start)

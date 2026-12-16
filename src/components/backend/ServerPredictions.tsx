@@ -11,7 +11,8 @@ import { HospitalFitPanel } from './HospitalFitPanel';
 
 const PHASE_TONE: Record<string, string> = { pre_scan: 'bg-teal', scan: 'bg-primary', turnover: 'bg-slate-400' };
 
-function DurationCard() {
+export function DurationCard() {
+  const rooms = useBackend().snapshot?.machines.map((m) => m.id) ?? ['CT-1', 'CT-2'];
   const [protocol, setProtocol] = useState<ApiProtocol>('abdomen');
   const [contrast, setContrast] = useState(true);
   const [mobility, setMobility] = useState<ApiMobility>('ambulatory');
@@ -43,7 +44,7 @@ function DurationCard() {
         <Segmented size="sm" full label="Mobility" value={mobility} onChange={setMobility} options={[{ value: 'ambulatory', label: 'Walk-in' }, { value: 'wheelchair', label: 'Wheelchair' }, { value: 'stretcher', label: 'Stretcher' }, { value: 'icu', label: 'ICU bed' }]} />
         <Segmented size="sm" full label="Patient category" value={category} onChange={setCategory} options={(['OPD', 'IPD', 'ICU', 'ER', 'TRANSFER'] as const).map((c) => ({ value: c, label: c === 'TRANSFER' ? 'Transfer' : c }))} />
         <div className="flex items-center justify-between gap-3">
-          <Segmented size="sm" label="Scanner" value={machine} onChange={setMachine} options={[{ value: 'CT-1', label: 'CT-1' }, { value: 'CT-2', label: 'CT-2' }]} />
+          <Segmented size="sm" label="Scanner" value={machine} onChange={setMachine} options={rooms.map((id) => ({ value: id, label: id }))} />
           <div className="min-w-0 flex-1">
             <Toggle checked={contrast} onChange={setContrast} label="IV contrast" />
           </div>

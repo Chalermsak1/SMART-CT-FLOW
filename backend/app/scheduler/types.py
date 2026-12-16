@@ -41,9 +41,13 @@ class Job:
     prior_sequence: int | None = None
     fixed_machine: str | None = None
     max_wait: float = 120.0
+    lane_rooms: frozenset[str] = frozenset()  # every room of the preferred lane (default: the preferred room)
 
     def release_on(self, machine_id: str) -> float:
         return self.release_by_machine.get(machine_id, self.release)
+
+    def in_lane(self, machine_id: str) -> bool:
+        return machine_id == self.preferred_machine or machine_id in self.lane_rooms
 
 
 @dataclass

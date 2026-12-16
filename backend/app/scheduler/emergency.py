@@ -141,7 +141,7 @@ def analyse(job: Job, machines: dict[str, MachineState], now: float, *, ahead: l
             active_phase=ms.active_phase, remaining_scan_min=ms.remaining_scan_p50,
             remaining_total_p50=max(0.0, ms.available_at - now), remaining_total_p90=max(0.0, ms.available_p90 - now),
             available_at=avail, available_p90=avail90, changeover_min=co, in_room_setup_min=pre,
-            transport_min=transport, staff_ready=ms.spec.staff_ready, preferred_lane=(mid == job.preferred_machine),
+            transport_min=transport, staff_ready=ms.spec.staff_ready, preferred_lane=job.in_lane(mid),
             uncertainty_min=unc, room_in_at=room_in, scan_start_p50=scan50, door_to_ct_p50=d50, door_to_ct_p90=d90,
             # tie-break penalty: P90 risk above P50 + changeover, in minutes
             readiness_penalty=round(max(0.0, d90 - d50) + co + (0.0 if ms.spec.staff_ready else STAFF_CALL_IN_MIN), 2),

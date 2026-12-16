@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.timeutil import clock
-from app.models import EmergencyCase, ExaminationOrder
+from app.models import CTMachine, EmergencyCase, ExaminationOrder
 from app.services import department as D
 from app.services.clock import SimNow
 
@@ -106,7 +106,7 @@ def kpis(db: Session, now: SimNow, exams: list[ExaminationOrder] | None = None) 
     opening = hours_row.opening_min  # the department's opening hour (settings)
     span = max(1e-6, t - opening)
     util = {}
-    for m in ("CT-1", "CT-2"):
+    for m in db.scalars(select(CTMachine.id).order_by(CTMachine.id)).all():
         busy = 0.0
         for e in exams:
             if e.assigned_machine_id != m or e.room_in_at is None:

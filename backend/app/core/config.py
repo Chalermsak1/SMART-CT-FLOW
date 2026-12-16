@@ -56,6 +56,9 @@ class Settings(BaseSettings):
     access_token_minutes: int = 480
     cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:4173"]
     ws_require_auth: bool = True
+    # Browser sessions live in an HttpOnly cookie. Unset = Secure (HTTPS only, "__Host-" name) in production,
+    # plain over http in development and test.
+    session_cookie_secure: bool | None = None
     demo_password: str = DEFAULT_DEMO_PASSWORD  # used only by the synthetic seed
 
     # Hospital operations ---------------------------------------------------------
@@ -94,10 +97,18 @@ class Settings(BaseSettings):
     dicom_ae_title: str = Field(default="SMARTCT", min_length=1, max_length=16)
     dicom_allowed_aets: str = ""  # comma-separated calling AE titles; empty = any caller
 
+    @property
+    def session_cookie_name(self) -> str:
+        """``__Host-`` binds the cookie to this exact host over HTTPS (no Domain, Path=/), so a sibling subdomain
+        cannot plant or overwrite it; browsers accept the prefix only on Secure cookies."""
+        return "__Host-smartct_session" if self.session_cookie_secure else "smartct_session"
+
     @model_validator(mode="after")
     def _secrets(self) -> "Settings":
         if self.optimizer_deterministic is None:
             self.optimizer_deterministic = self.environment == "test"
+        if self.session_cookie_secure is None:
+            self.session_cookie_secure = self.environment == "production"
         if not self.jwt_secret and self.jwt_secret_file:
             self.jwt_secret = _load_or_create_secret(Path(self.jwt_secret_file), create=self.environment != "production")
         if not self.jwt_secret:

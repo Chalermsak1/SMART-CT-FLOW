@@ -82,3 +82,56 @@ def test_parsing_thai_dates_contrast_words_and_too_few_rows():
     assert rows[0].when.year == 2026 and not skipped and ignored == ["ward"]
     with pytest.raises(L.ImportRefused, match="at least 40"):
         L.preview("date,protocol,contrast,room_minutes\n2026-11-15,brain,no,9\n")
+
+
+def test_an_active_trained_model_is_tuned_too_and_keeps_it_across_activations(no_import, api):
+    """With a trained quantile model in use, the check is made against that model and applying adjusts it, per
+    protocol, on top of its own calibration; it comes back whenever that model is activated again."""
+    x = {"protocol": "abdomen", "contrast": True, "mobility": "wheelchair", "category": "IPD", "machine_id": "CT-2"}
+    trained = api("analyst", "POST", "ai/models/train", json={"samples": 1200, "activate": True}).json()
+    try:
+        before = api("analyst", "POST", "ai/predict/duration", json=x).json()
+        csv = _sample(api)
+        rep = api("analyst", "POST", "ai/calibration-import/preview", json={"csv": csv}).json()
+        assert rep["model"] == {"kind": "trained", "version_id": trained["id"], "label": before["model"]}
+        cur, new = rep["holdout"]["current"], rep["holdout"]["imported"]
+        assert new["mae_min"] < cur["mae_min"] and abs(new["bias_min"]) < abs(cur["bias_min"])
+        # factors are relative to the trained model's own predictions, which differ from the baseline's; the made-up
+        # department's pattern (abdomen rooms 15% longer, brain 10% shorter: a ratio of 1.28) still shows
+        assert rep["factors"]["abdomen"] / rep["factors"]["brain"] > 1.15
+        assert rep["baseline"]["factors"]["abdomen"] > 1.05  # the baseline is tuned as well
+        assert "trained" in rep["note"]
+
+        out = api("analyst", "POST", "ai/calibration-import/apply", json={"csv": csv}).json()
+        assert out["applied"] and out["model"]["kind"] == "trained"
+        after = api("analyst", "POST", "ai/predict/duration", json=x).json()
+        f = after["adjustments"]["local_import_factor"]
+        assert f == pytest.approx(rep["factors"]["abdomen"], abs=1e-3)
+        assert after["p50"] == pytest.approx(before["p50"] * f, rel=0.01)
+        summary = api("analyst", "GET", "ai/calibration-import").json()
+        assert summary["tuned_models"] == [{"kind": "baseline"}, {"kind": "trained", "version_id": trained["id"]}]
+
+        assert api("analyst", "POST", "ai/models/baseline/activate").status_code == 200
+        assert api("analyst", "POST", f"ai/models/{trained['id']}/activate").status_code == 200
+        again = api("analyst", "POST", "ai/predict/duration", json=x).json()
+        assert again["p50"] == pytest.approx(after["p50"], rel=1e-6)  # restored on activation
+
+        assert api("analyst", "DELETE", "ai/calibration-import/active").json()["removed"] is True
+        gone = api("analyst", "POST", "ai/predict/duration", json=x).json()
+        assert gone["p50"] == pytest.approx(before["p50"], rel=1e-6) and "local_import_factor" not in gone["adjustments"]
+    finally:
+        api("analyst", "POST", "ai/models/baseline/activate")
+
+
+def test_another_trained_model_is_not_tuned_by_an_import_checked_against_a_different_one(no_import, api):
+    first = api("analyst", "POST", "ai/models/train", json={"samples": 600, "seed": 3, "activate": True}).json()
+    try:
+        assert api("analyst", "POST", "ai/calibration-import/apply", json={"csv": _sample(api)}).status_code == 201
+        second = api("analyst", "POST", "ai/models/train", json={"samples": 600, "seed": 4, "activate": True}).json()
+        p = api("analyst", "POST", "ai/predict/duration", json={"protocol": "abdomen"}).json()
+        assert "local_import_factor" not in p["adjustments"]  # the rows are not kept, so it cannot be re-fitted
+        summary = api("analyst", "GET", "ai/calibration-import").json()
+        assert {"kind": "trained", "version_id": first["id"]} in summary["tuned_models"]
+        assert summary["active_model_tuned"] is False and second["id"] != first["id"]
+    finally:
+        api("analyst", "POST", "ai/models/baseline/activate")

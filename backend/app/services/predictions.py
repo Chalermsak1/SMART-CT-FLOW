@@ -6,9 +6,9 @@ import statistics
 from datetime import datetime
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
-from app.ai.duration import DurationInput, DurationPrediction, registry
+from app.ai.duration import DurationInput, DurationPrediction, reference_room, registry
 from app.core import catalog as C
 from app.models import EmergencyCase, ExaminationOrder, Patient, PredictionResult, ScanSession
 
@@ -36,8 +36,21 @@ def duration_input(exam: ExaminationOrder, patient: Patient, machine_id: str | N
                          weight_kg=patient.weight_kg)
 
 
+def sync_rooms(db: Session | None) -> None:
+    """Bring the prediction models' room table in line with the database. A room added by another API process
+    (or before a restart) is otherwise unknown here until this process next plans."""
+    if db is None:
+        return
+    from app.scheduler.state import machine_specs  # it imports this module
+
+    with db.no_autoflush:
+        machine_specs(db)
+
+
 def predict_exam(exam: ExaminationOrder, patient: Patient, machine_id: str | None,
                  emergency_type: str | None = None) -> DurationPrediction:
+    if machine_id and reference_room(machine_id) is None:
+        sync_rooms(object_session(exam))  # an unknown id: a room added elsewhere, or one that does not exist
     return registry.predict(duration_input(exam, patient, machine_id, emergency_type))
 
 

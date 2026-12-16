@@ -1,6 +1,6 @@
 // Server-mode browser checks: sign-in, live data, emergency propose → approve across roles, rollback, downtime,
-// clinical priority, transfer workflow, notifications, Shadow Mode, twin/predictor server panels, reconnection,
-// offline-demo fallback.
+// clinical priority, transfer workflow, notifications, Shadow Mode, twin/predictor server panels, adding and removing
+// a CT room, reconnection, offline-demo fallback.
 //
 // Needs the UI (vite dev/preview or nginx) proxying to a running backend with the synthetic demo users.
 // Env: E2E_BASE, DEMO_PW (default SmartCT-demo-2026), optional E2E_STOP_CMD / E2E_START_CMD to exercise a server
@@ -292,6 +292,44 @@ await step(page, 'predictor', async () => {
   ok((await imp.getByRole('button', { name: 'Apply to predictions' }).count()) === 0, 'import checked on later data; applying needs ai:train (not the radiographer)');
   await page.getByRole('tab', { name: /Live Orchestrator/ }).click();
   await logout();
+});
+
+await step(page, 'add-and-remove-a-room', async () => {
+  // Paused, so idle-room assist cannot start a patient in the new room before it is removed again.
+  const ctl = await apiLogin('radtech');
+  ok((await apiCall(ctl, 'POST', 'simulation/pause')).status === 200, 'simulation paused while a room is added and removed');
+  try {
+    await login('radiologist');
+    await page.getByRole('tab', { name: /AI Predictor/ }).click();
+    const pr = page.locator('#panel-predictor');
+    const form = pr.getByRole('group', { name: 'Add a CT room' });
+    await form.getByLabel('Room id').fill('CT-3');
+    await form.getByLabel('Name').fill('CT-3 Complex (browser check)');
+    await form.getByLabel('Scanner AE title (DICOM)').fill('CT3');
+    await form.getByRole('radio', { name: 'Complex (like CT-2)' }).click();
+    await form.getByRole('button', { name: 'Add room' }).click();
+    await toast(/CT-3 added/).waitFor({ timeout: 10000 });
+    const ct3 = pr.locator('[aria-label="Room settings"]').getByRole('group', { name: 'CT-3' });
+    await ct3.waitFor({ timeout: 10000 });
+    ok(true, 'CT-3 added from the form and listed with the rooms');
+    await page.getByRole('tab', { name: /Live Orchestrator/ }).click();
+    await live.getByText('CT-3', { exact: true }).first().waitFor({ timeout: 10000 });
+    ok(true, 'CT-3 shown in the live view');
+    await page.getByRole('tab', { name: /AI Predictor/ }).click();
+    await ct3.getByRole('button', { name: 'Remove CT-3' }).click();
+    await ct3.waitFor({ state: 'detached', timeout: 10000 });
+    const rooms = (await apiCall(ctl, 'GET', 'machines')).body.map((m) => m.id).sort().join(',');
+    ok(rooms === 'CT-1,CT-2', `unused CT-3 removed from the form (rooms: ${rooms})`);
+    await page.getByRole('tab', { name: /Live Orchestrator/ }).click();
+    await logout();
+  } finally {
+    const left = (await apiCall(ctl, 'GET', 'machines')).body.some((m) => m.id === 'CT-3');
+    if (left) {
+      const r = await apiCall(await apiLogin('radiologist'), 'DELETE', 'machines/CT-3');
+      info(`cleanup: CT-3 was left behind, DELETE → ${r.status}`);
+    }
+    await apiCall(ctl, 'POST', 'simulation/start');
+  }
 });
 
 await step(page, 'transfer-workflow', async () => {

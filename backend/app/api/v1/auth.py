@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import secrets
 import time
 from collections import defaultdict, deque
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+import jwt
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -13,7 +15,12 @@ from sqlalchemy.orm import Session
 from app.api.deps import PageParams, get_current_user, page, require, user_audiences
 from app.core.config import get_settings
 from app.core.permissions import ROLE_PERMISSIONS, Perm, Role
-from app.core.security import create_access_token, hash_password, verify_password
+from app.core.security import (
+    create_access_token,
+    decode_token,
+    hash_password,
+    verify_password,
+)
 from app.database.session import get_db
 from app.models import Hospital, User
 from app.schemas.requests import LoginRequest, UserCreate, UserUpdate
@@ -31,7 +38,9 @@ def user_dict(u: User) -> dict:
             "audiences": sorted(user_audiences(u))}
 
 
-def _login(db: Session, request: Request, username: str, password: str) -> dict:
+def _login(db: Session, request: Request, username: str, password: str, *, response: Response | None = None) -> dict:
+    """With ``response`` (a browser sign-in) the token goes into an HttpOnly cookie that page scripts cannot read,
+    and the body carries only the session's CSRF token."""
     key = username.lower()
     q = _FAILURES[key]
     now = time.monotonic()
@@ -47,17 +56,25 @@ def _login(db: Session, request: Request, username: str, password: str) -> dict:
         db.commit()
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid credentials")
     q.clear()
-    token = create_access_token(str(user.id), user.role)
+    s = get_settings()
+    csrf = secrets.token_urlsafe(32) if response is not None else None
+    token = create_access_token(str(user.id), user.role, {"csrf": csrf} if csrf else None)
     audit(db, user=user, action="auth.login", entity_type="user", entity_id=user.id,
-          ip=request.client.host if request.client else None)
+          detail={"session": "cookie" if csrf else "token"}, ip=request.client.host if request.client else None)
     db.commit()
-    return {"access_token": token, "token_type": "bearer", "expires_in": get_settings().access_token_minutes * 60,
+    if response is not None:
+        # No Max-Age: the cookie ends with the browser session; the JWT inside expires after access_token_minutes.
+        response.set_cookie(s.session_cookie_name, token, httponly=True, secure=bool(s.session_cookie_secure),
+                            samesite="strict", path="/")
+        return {"token_type": "cookie", "csrf_token": csrf, "expires_in": s.access_token_minutes * 60,
+                "user": user_dict(user)}
+    return {"access_token": token, "token_type": "bearer", "expires_in": s.access_token_minutes * 60,
             "user": user_dict(user)}
 
 
-@router.post("/auth/login", summary="Log in with username/password (JSON) and receive a JWT")
-def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)) -> dict:
-    return _login(db, request, body.username, body.password)
+@router.post("/auth/login", summary="Log in: a bearer JWT in the body, or (session=cookie) an HttpOnly session cookie")
+def login(body: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)) -> dict:
+    return _login(db, request, body.username, body.password, response=response if body.session == "cookie" else None)
 
 
 @router.post("/auth/token", summary="OAuth2 password flow (used by the Swagger 'Authorize' button)")
@@ -65,9 +82,29 @@ def token(request: Request, form: OAuth2PasswordRequestForm = Depends(), db: Ses
     return _login(db, request, form.username, form.password)
 
 
-@router.get("/auth/me")
-def me(user: User = Depends(get_current_user)) -> dict:
-    return user_dict(user)
+@router.get("/auth/me", summary="The signed-in user; for a cookie session also its CSRF token (for a reloaded page)")
+def me(request: Request, user: User = Depends(get_current_user)) -> dict:
+    csrf = getattr(request.state, "session_csrf", None)
+    return user_dict(user) | ({"csrf_token": csrf} if csrf else {})
+
+
+@router.post("/auth/logout", status_code=204, summary="End the browser session (clears the session cookie)")
+def logout(request: Request, db: Session = Depends(get_db)) -> Response:
+    s = get_settings()
+    token = request.cookies.get(s.session_cookie_name)
+    if token:
+        try:
+            user = db.get(User, int(decode_token(token)["sub"]))
+        except (jwt.PyJWTError, KeyError, ValueError):
+            user = None
+        if user is not None:
+            audit(db, user=user, action="auth.logout", entity_type="user", entity_id=user.id,
+                  ip=request.client.host if request.client else None)
+            db.commit()
+    out = Response(status_code=204)
+    out.delete_cookie(s.session_cookie_name, path="/", secure=bool(s.session_cookie_secure), httponly=True,
+                      samesite="strict")
+    return out
 
 
 @router.get("/users", tags=["users"])

@@ -1,5 +1,6 @@
 // Reconnecting WebSocket for /ws/operations with exponential backoff + jitter and keep-alive pings.
-// The JWT is sent as the first message, never in the URL (URLs end up in server and proxy access logs).
+// The browser sends the HttpOnly session cookie with the handshake; the first message asks the server to use it.
+// No token ever goes in the URL (URLs end up in server and proxy access logs).
 import { API_BASE } from './client';
 import type { WsMessage } from './types';
 
@@ -18,7 +19,7 @@ export function wsUrl(): string {
 }
 
 export function connectOperations(
-  getToken: () => string | null,
+  signedIn: () => boolean,
   onMessage: (m: WsMessage) => void,
   onStatus: (s: SocketStatus, attempt: number) => void,
 ): OperationsSocket {
@@ -37,8 +38,7 @@ export function connectOperations(
   };
 
   function open() {
-    const token = getToken();
-    if (!token || closed) {
+    if (!signedIn() || closed) {
       onStatus('closed', attempt);
       return;
     }
@@ -50,7 +50,7 @@ export function connectOperations(
       return;
     }
     ws.onopen = () => {
-      ws?.send(JSON.stringify({ type: 'auth', token }));
+      ws?.send(JSON.stringify({ type: 'auth' }));
     };
     ws.onmessage = (ev) => {
       let msg: WsMessage;

@@ -22,13 +22,13 @@ from app.core.config import get_settings
 from app.core.errors import NotFound, ValidationFailed
 from app.core.permissions import Perm
 from app.database.session import get_db
-from app.models import ExaminationOrder, ModelVersion, TransferCase, User
+from app.models import CTMachine, ExaminationOrder, ModelVersion, TransferCase, User
 from app.schemas.requests import CalibrationImport, DurationRequest, EtaRequest, TrainRequest
 from app.services import local_calibration as LC
 from app.services import transfers as T
 from app.services.audit import audit
 from app.services.clock import sim_now
-from app.services.predictions import accuracy, duration_input, emergency_types, recalibrate
+from app.services.predictions import accuracy, duration_input, emergency_types, recalibrate, sync_rooms
 
 router = APIRouter(prefix="/ai", tags=["ai"])
 
@@ -41,13 +41,14 @@ def model_dict(m: ModelVersion) -> dict:
 
 @router.post("/predict/duration", summary="Room-occupancy duration P50/P80/P90 with component breakdown")
 def predict_duration(body: DurationRequest, db: Session = Depends(get_db), _: User = Depends(require(Perm.READ_OPERATIONS))) -> dict:
+    sync_rooms(db)  # a room added by another API process
     if body.exam_id is not None:
         ex = db.get(ExaminationOrder, body.exam_id)
         if ex is None:
             raise NotFound("examination not found")
         et = emergency_types(db, [ex.id]).get(ex.id)
         out = {}
-        for m in ("CT-1", "CT-2"):
+        for m in db.scalars(select(CTMachine.id).order_by(CTMachine.id)).all():
             x = duration_input(ex, ex.patient, m, et)
             try:
                 out[m] = registry.predict(x).as_dict()
@@ -163,6 +164,7 @@ def _activate(db: Session, mv: ModelVersion, model=None) -> None:  # noqa: ANN00
     db.execute(update(ModelVersion).where(ModelVersion.name == mv.name).values(is_active=False))
     mv.is_active = True
     registry.activate(model or load_model(Path(mv.artifact_path)), mv.id)
+    LC.sync_active_model(db)  # an imported adjustment fitted against this version comes back with it
 
 
 @router.post("/models/baseline/activate", summary="Revert to the transparent baseline model")

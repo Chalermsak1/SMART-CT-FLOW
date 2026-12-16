@@ -9,6 +9,7 @@ import type {
   CalibrationReport,
   MachineInfo,
   MachineSettings,
+  NewRoom,
   DurationPrediction,
   EmergencyArrival,
   EmergencyCaseResponse,
@@ -31,7 +32,7 @@ import type {
 } from './types';
 
 export const API_BASE: string = (import.meta.env.VITE_API_BASE as string | undefined)?.replace(/\/$/, '') ?? '';
-const TOKEN_KEY = 'smartct.token';
+const LEGACY_TOKEN_KEY = 'smartct.token'; // where earlier versions kept the bearer token
 
 export class ApiError extends Error {
   readonly status: number;
@@ -45,17 +46,18 @@ export class ApiError extends Error {
   }
 }
 
-let token: string | null = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(TOKEN_KEY) : null;
+// The session token lives in an HttpOnly cookie set by the server: script in the page cannot read it. The page keeps
+// only the session's CSRF token (in memory), which every change request echoes; a reload gets it back from /auth/me.
+if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem(LEGACY_TOKEN_KEY);
+let csrf: string | null = null;
 let onUnauthorized: (() => void) | null = null;
 
 export const auth = {
-  get token() {
-    return token;
+  get csrf() {
+    return csrf;
   },
-  set(t: string | null) {
-    token = t;
-    if (t) sessionStorage.setItem(TOKEN_KEY, t);
-    else sessionStorage.removeItem(TOKEN_KEY);
+  setCsrf(t: string | null) {
+    csrf = t;
   },
   onUnauthorized(fn: (() => void) | null) {
     onUnauthorized = fn;
@@ -78,13 +80,15 @@ export async function request<T>(path: string, opts: RequestOptions = {}): Promi
   opts.signal?.addEventListener('abort', () => ctrl.abort(opts.signal?.reason));
   const headers: Record<string, string> = { Accept: opts.text ? 'text/csv, application/json' : 'application/json' };
   if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
-  if (token) headers.Authorization = `Bearer ${token}`;
+  const method = opts.method ?? 'GET';
+  if (method !== 'GET' && csrf) headers['X-CSRF-Token'] = csrf;
   if (opts.idempotencyKey) headers['Idempotency-Key'] = opts.idempotencyKey;
   let res: Response;
   try {
     res = await fetch(`${API_BASE}${path}`, {
-      method: opts.method ?? 'GET',
+      method,
       headers,
+      credentials: 'include',
       body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
       signal: ctrl.signal,
     });
@@ -99,7 +103,8 @@ export async function request<T>(path: string, opts: RequestOptions = {}): Promi
   const data = text ? safeJson(text) : null;
   if (!res.ok) {
     const err = (data as { error?: { code?: string; message?: string; details?: Record<string, unknown> } } | null)?.error;
-    if (res.status === 401 && path !== '/api/v1/auth/login') onUnauthorized?.();
+    // /auth/* answers 401 when there is simply no session (first load, wrong password): not an expiry.
+    if (res.status === 401 && !path.startsWith('/api/v1/auth/')) onUnauthorized?.();
     throw new ApiError(res.status, err?.code ?? `http_${res.status}`, err?.message ?? res.statusText ?? 'Request failed', err?.details ?? {});
   }
   return data as T;
@@ -119,8 +124,20 @@ const v1 = (p: string) => `/api/v1${p}`;
 
 export const api = {
   health: () => request<{ status: string; database: string; redis: boolean; sim_clock: number | null; disclaimer: string }>('/health', { timeoutMs: 4000 }),
-  login: (username: string, password: string) => request<LoginResponse>(v1('/auth/login'), { method: 'POST', body: { username, password } }),
-  me: () => request<AuthUser>(v1('/auth/me')),
+  login: async (username: string, password: string) => {
+    const res = await request<LoginResponse>(v1('/auth/login'), { method: 'POST', body: { username, password, session: 'cookie' } });
+    csrf = res.csrf_token;
+    return res;
+  },
+  me: async () => {
+    const u = await request<AuthUser>(v1('/auth/me'));
+    if (u.csrf_token) csrf = u.csrf_token;
+    return u;
+  },
+  logout: async () => {
+    csrf = null;
+    await request<null>(v1('/auth/logout'), { method: 'POST' });
+  },
 
   snapshot: () => request<Snapshot>(v1('/queue/snapshot')),
   simulationState: () => request<SimulationState>(v1('/simulation/state')),
@@ -143,6 +160,8 @@ export const api = {
   emergencyStandDown: (id: number, reason: string) => request<EmergencyCaseResponse>(v1(`/emergencies/${id}/stand-down`), { method: 'POST', body: { reason } }),
   departmentSettings: () => request<DepartmentSettings>(v1('/department/settings')),
   machines: () => request<MachineInfo[]>(v1('/machines')),
+  addRoom: (body: NewRoom) => request<MachineInfo>(v1('/machines'), { method: 'POST', body }),
+  removeRoom: (id: string) => request<null>(v1(`/machines/${encodeURIComponent(id)}`), { method: 'DELETE' }),
   calibrationImport: () => request<CalibrationImportSummary | null>(v1('/ai/calibration-import')),
   calibrationSample: () => request<string>(v1('/ai/calibration-import/sample'), { text: true }),
   previewCalibrationImport: (csv: string) => request<CalibrationReport>(v1('/ai/calibration-import/preview'), { method: 'POST', body: { csv }, timeoutMs: 60_000 }),

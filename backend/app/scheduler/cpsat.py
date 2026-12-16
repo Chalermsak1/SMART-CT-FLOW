@@ -290,7 +290,7 @@ def optimize(jobs: list[Job], machines: dict[str, MachineState], now: float, *, 
                 continue
             if j.prior_machine is not None and m != j.prior_machine:
                 terms.append(w.move * x[j.exam_id, m])
-            if m != j.preferred_machine:
+            if not j.in_lane(m):
                 terms.append(w.lane * x[j.exam_id, m])
     for m, end_m in end_vars.items():
         busy = sum(dur[j.exam_id, m] * x[j.exam_id, m] for j in per_machine[m])

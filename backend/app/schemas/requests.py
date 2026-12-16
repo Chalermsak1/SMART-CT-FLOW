@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -11,7 +11,8 @@ Mobility = Literal["ambulatory", "wheelchair", "stretcher", "icu"]
 Category = Literal["OPD", "IPD", "ICU", "ER", "TRANSFER"]
 EmergencyType = Literal["stroke", "trauma", "pulmonary_embolism", "acute_abdomen"]
 EmergencySource = Literal["ed", "ems", "referral"]
-MachineId = Literal["CT-1", "CT-2"]
+ROOM_ID = r"^CT-[0-9A-Z]{1,5}$"  # CT-1 and CT-2 always; a department may add more (POST /machines)
+MachineId = Annotated[str, Field(pattern=ROOM_ID)]
 
 
 class Strict(BaseModel):
@@ -21,6 +22,9 @@ class Strict(BaseModel):
 class LoginRequest(Strict):
     username: str = Field(min_length=2, max_length=64)
     password: str = Field(min_length=6, max_length=72)
+    # "cookie": the browser UI; the token goes into an HttpOnly cookie and only a CSRF token is returned.
+    # "token" (default): scripts and API clients get the bearer token in the body, as before.
+    session: Literal["token", "cookie"] = "token"
 
 
 class UserCreate(Strict):
@@ -188,6 +192,15 @@ class RoomRelease(Strict):
     outcome: Literal["scanned", "not_scanned"] = Field(
         "scanned", description="scanned: the scan was done; not_scanned: the patient left unscanned and goes back "
                                "to the queue")
+
+
+class RoomCreate(Strict):
+    """A new CT room: it takes the capabilities and speed of its lane's reference room (CT-1 fast-track, CT-2
+    complex); its local facts (ED transport, staff, injector, weight limit, ICU) are edited afterwards."""
+    id: str = Field(pattern=ROOM_ID)
+    name: str = Field(min_length=3, max_length=80)
+    lane: Literal["fast_track", "complex"]
+    ae_title: str = Field(pattern=r"^[A-Z0-9_]{1,16}$", description="the scanner's DICOM AE title")
 
 
 class MachineSettingsUpdate(Strict):

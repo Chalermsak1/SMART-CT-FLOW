@@ -46,19 +46,25 @@ describe('connectOperations', () => {
     vi.unstubAllGlobals();
   });
 
-  it('never puts the token in the URL and authenticates with the first message', () => {
-    const sock = connectOperations(() => 'secret-jwt', () => {}, () => {});
+  it('authenticates with the session cookie: the first message carries no token, nor does the URL', () => {
+    const sock = connectOperations(() => true, () => {}, () => {});
     const ws = FakeWebSocket.instances[0];
     expect(ws.url).toMatch(/\/ws\/operations$/);
-    expect(ws.url).not.toContain('secret-jwt');
     ws.open();
-    expect(JSON.parse(ws.sent[0])).toEqual({ type: 'auth', token: 'secret-jwt' });
+    expect(JSON.parse(ws.sent[0])).toEqual({ type: 'auth' });
     sock.close();
+  });
+
+  it('does not connect when signed out', () => {
+    const statuses: SocketStatus[] = [];
+    connectOperations(() => false, () => {}, (s) => statuses.push(s));
+    expect(FakeWebSocket.instances).toHaveLength(0);
+    expect(statuses).toEqual(['closed']);
   });
 
   it('reports open only after the server confirms authentication with hello', () => {
     const statuses: SocketStatus[] = [];
-    const sock = connectOperations(() => 't', () => {}, (s) => statuses.push(s));
+    const sock = connectOperations(() => true, () => {}, (s) => statuses.push(s));
     const ws = FakeWebSocket.instances[0];
     ws.open();
     expect(statuses).not.toContain('open');
@@ -69,7 +75,7 @@ describe('connectOperations', () => {
 
   it('stops reconnecting when the server refuses the credentials', () => {
     const statuses: SocketStatus[] = [];
-    connectOperations(() => 't', () => {}, (s) => statuses.push(s));
+    connectOperations(() => true, () => {}, (s) => statuses.push(s));
     FakeWebSocket.instances[0].open();
     FakeWebSocket.instances[0].serverClose(4401);
     vi.advanceTimersByTime(60_000);
@@ -78,7 +84,7 @@ describe('connectOperations', () => {
   });
 
   it('reconnects with back-off after an unexpected close', () => {
-    connectOperations(() => 't', () => {}, () => {});
+    connectOperations(() => true, () => {}, () => {});
     FakeWebSocket.instances[0].open();
     FakeWebSocket.instances[0].receive({ type: 'hello', data: {} });
     FakeWebSocket.instances[0].serverClose(1006);

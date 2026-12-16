@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.api.deps import IdempotencyKey, can_read_clinical, ops_write, require
+from app.core import catalog as C
 from app.core.errors import Conflict, NotFound
 from app.core.permissions import Perm
 from app.database.session import get_db
 from app.models import CTMachine, MachineCapability, SimState, User
 from app.schemas.requests import (
-    CapabilityUpdate, LaneAssistRequest, MachineSettingsUpdate, MachineSourceUpdate, MachineStatusUpdate, RoomRelease,
+    CapabilityUpdate, LaneAssistRequest, MachineSettingsUpdate, MachineSourceUpdate, MachineStatusUpdate, RoomCreate,
+    RoomRelease,
 )
 from app.services import idempotency as I
 from app.services import machines as M
@@ -32,7 +34,7 @@ def machine_dict(m: CTMachine, now) -> dict:  # noqa: ANN001
             "injector_prime_min": m.injector_prime_min, "transport_from_ed_min": m.transport_from_ed_min,
             "staff_ready": m.staff_ready, "down_reason": m.down_reason, "down_since": now.minutes(m.down_since),
             "ae_title": m.ae_title, "progress_source": m.progress_source,
-            "down_until": now.minutes(m.down_until), "row_version": m.row_version,
+            "down_until": now.minutes(m.down_until), "row_version": m.row_version, "reference": m.id in C.REFERENCE_ROOMS,
             "capabilities": [{"protocol": c.protocol_code, "supported": c.supported,
                               "contrast_supported": c.contrast_supported, "setup_extra_min": c.setup_extra_min,
                               "preferred": c.preferred} for c in m.capabilities]}
@@ -43,6 +45,28 @@ def list_machines(db: Session = Depends(get_db), _: User = Depends(require(Perm.
     now = sim_now(db)
     return [machine_dict(m, now) for m in db.scalars(select(CTMachine).options(selectinload(CTMachine.capabilities))
                                                      .order_by(CTMachine.id)).all()]
+
+
+@router.post("/machines", tags=["machines"], status_code=201,
+             summary="Add a CT room: it works like its lane's reference room (department settings, audited)")
+def add_machine(body: RoomCreate, db: Session = Depends(get_db),
+                user: User = Depends(require(Perm.MANAGE_DEPARTMENT))) -> dict:
+    with ops_write():
+        now = sim_now(db)
+        m = M.add_room(db, room=body.model_dump(), user=user, now=now)
+        db.commit()
+        db.refresh(m)
+        return machine_dict(m, now)
+
+
+@router.delete("/machines/{machine_id}", tags=["machines"], status_code=204,
+               summary="Remove an added room that was never used (otherwise take it out of service)")
+def remove_machine(machine_id: str, db: Session = Depends(get_db),
+                   user: User = Depends(require(Perm.MANAGE_DEPARTMENT))) -> Response:
+    with ops_write():
+        M.remove_room(db, machine_id=machine_id, user=user, now=sim_now(db))
+        db.commit()
+        return Response(status_code=204)
 
 
 @router.get("/machines/{machine_id}", tags=["machines"])

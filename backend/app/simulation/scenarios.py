@@ -250,7 +250,8 @@ def reset_day(db: Session, *, scenario: str = "normal", seed: int | None = None,
         jobs.append(Job(exam_id=exam.id, label=pat.pseudo_id, protocol=exam.protocol_code, contrast=exam.contrast,
                         priority=exam.priority, category=pat.category, mobility=pat.mobility, isolation=pat.isolation,
                         weight_kg=pat.weight_kg, release=release, durations=durs,
-                        preferred_machine=C.lane_machine(exam.preferred_lane)))
+                        preferred_machine=C.lane_machine(exam.preferred_lane),
+                        lane_rooms=C.lane_rooms(specs, exam.preferred_lane)))
     sol, slack = pack_day(jobs, machines, opening, target_end=target_end)  # planned room time = P50 x slack
     sol.status = "BASELINE_GREEDY"
     state = OpsState(now=now, machines=machines, jobs=jobs, exams={e.id: e for e, _ in exams}, specs=specs,

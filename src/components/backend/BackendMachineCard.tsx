@@ -125,7 +125,7 @@ export function BackendMachineCard({ m, queue, utilization, t, dicom }: { m: Mac
     <Card className={cn('flex flex-col p-5 transition-shadow duration-300', isEmergency && 'ring-2 ring-danger/50', down && 'ring-2 ring-warning/50')} aria-label={`${m.id} status`}>
       <div className="flex items-start justify-between gap-3">
         <div className="flex min-w-0 items-start gap-3">
-          <span className={cn('grid h-11 w-11 shrink-0 place-items-center rounded-2xl text-white', m.id === 'CT-1' ? 'bg-gradient-to-br from-sky-500 to-primary' : 'bg-gradient-to-br from-cyan-500 to-teal')}>
+          <span className={cn('grid h-11 w-11 shrink-0 place-items-center rounded-2xl text-white', m.lane === 'fast_track' ? 'bg-gradient-to-br from-sky-500 to-primary' : 'bg-gradient-to-br from-cyan-500 to-teal')}>
             <ScanLine className="h-5 w-5" aria-hidden />
           </span>
           <div className="min-w-0">

@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
+from app.ai.duration import registry
 from app.core import catalog as C
 from app.models import (
     CTMachine, EmergencyCase, ExaminationOrder, PerformedProcedureStep, QueueEntry, ScanSession, TransferCase,
@@ -45,6 +46,7 @@ def machine_specs(db: Session) -> dict[str, C.MachineSpec]:
                                     max_weight_kg=m.max_weight_kg, injector_prime_min=m.injector_prime_min,
                                     transport_from_ed_min=m.transport_from_ed_min, staff_ready=m.staff_ready,
                                     capabilities=caps)
+    registry.set_rooms(specs)
     return specs
 
 
@@ -195,7 +197,8 @@ def build_state(db: Session, now: SimNow, *, include_exam_ids: set[int] | None =
         job = Job(exam_id=e.id, label=p.pseudo_id, protocol=e.protocol_code, contrast=e.contrast, priority=e.priority,
                   category=p.category, mobility=p.mobility, isolation=p.isolation, weight_kg=p.weight_kg,
                   release=predicted_release(e, now, transfers.get(e.id)), durations=durs,
-                  preferred_machine=C.lane_machine(e.preferred_lane), is_emergency=e.is_emergency,
+                  preferred_machine=C.lane_machine(e.preferred_lane),
+                  lane_rooms=C.lane_rooms(specs, e.preferred_lane), is_emergency=e.is_emergency,
                   prior_machine=q.machine_id if q is not None and q.status == "waiting" else None,
                   prior_start=prior_start, prior_sequence=q.position if q is not None else None,
                   max_wait=C.MAX_WAIT_MIN.get(e.priority, 120.0))

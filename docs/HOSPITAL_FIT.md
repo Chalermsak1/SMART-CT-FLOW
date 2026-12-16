@@ -115,9 +115,33 @@ active schedule changes only when a re-optimisation is approved.
 Emergency routing and the next re-optimisation read them; the active schedule is unchanged until a
 re-optimisation is approved.
 
-**Not supported: adding or removing a CT room.** The two rooms are referenced in about 66 places, including the
-duration model's input features, the digital twin, the benefit study and the offline demo. A room can be taken
-out of service with *Report downtime* (maintenance, with a re-plan for approval).
+### Adding a CT room
+
+**Fit to your hospital → Rooms → Add a CT room**, or `POST /api/v1/machines` with an id (`CT-3`), a name, a lane
+and the scanner's DICOM AE title (`department:settings`: radiologist, admin; audited and logged).
+
+- **It works like its lane's reference room**: a fast-track room copies CT-1, a complex room CT-2 (capabilities
+  per protocol, speed, ED transport, staff, injector, weight limit, ICU). Its local facts are then edited like
+  any room's.
+- **It joins the plan by approval.** It is available at once, but the approved plan does not use it until a
+  re-optimisation that includes it is approved; until then only idle-room assist sends ready patients there.
+  The planner treats every room of a lane alike: a complex patient in CT-3 is not "off lane". A new day is booked
+  across all rooms.
+- **Everything live uses it**: the simulation scans in it, emergency routing offers it, the KPIs and the room
+  cards show it, the scanner gateway accepts its AE title (in production also list it in
+  `SMARTCT_DICOM_ALLOWED_AETS`), and Shadow Mode replays the live state on all rooms.
+- **Predictions.** The baseline model predicts it from its own speed and set-up times. A trained model has never
+  seen it, so it predicts it as its lane's reference room until a model is trained on data that includes it.
+- **Removing.** A room that was never used can be removed. CT-1 and CT-2, and any room that history refers to
+  (sessions, queue entries, plans, scanner steps, examinations, emergency routings), are kept: take them out of
+  service with *Report downtime* instead. Event-log lines about a removed room stay, detached from it.
+- **What stays at two rooms**: the benefit study, the Digital Twin, Shadow Mode's whole-day replay and the
+  offline demo model the reference department (CT-1 and CT-2). Their numbers are not about a three-room
+  department.
+
+Tested end to end (`backend/app/tests/test_third_room.py`): with CT-3 added and a plan approved, complex patients
+are planned into it, scanned in it within 90 simulated minutes, counted in its utilisation, offered to an
+emergency, and replayed by Shadow Mode with every patient served.
 
 ## 6. Tune predictions with your own room times
 
@@ -147,8 +171,17 @@ A department exports past CT room times from its RIS/HIS as CSV and uploads them
   sessions complete, each protocol's factor moves from the imported one towards the live median
   (weight n / (n + 10)); a protocol with fewer than 5 live sessions keeps the imported factor, and the imported
   P80/P90 spread holds until 30 sessions have completed.
-- **What it tunes.** The transparent baseline model (the default). A trained quantile model, if one is active,
-  is not changed.
+- **What it tunes.** Always the transparent baseline model (the default), which live recalibration then
+  refines. If a trained quantile model is in use, the check is made against that model: the same per-protocol
+  factor and conformal P80/P90 spread are fitted on top of the model's own calibration and compared on the
+  later 30%. Applying adjusts that model version too, and the adjustment comes back whenever it is activated
+  (also after a restart). Predictions from it show the factor (`adjustments.local_import_factor`). A trained
+  model has no live recalibration, so its adjustment stays as imported until it is removed. A model trained
+  *after* the import is not adjusted, because the rows are not kept to re-fit it: the card says so, and
+  checking the file again tunes it. With the synthetic example and a model trained on 1,200 synthetic samples,
+  the check lowered the typical error from 1.68 to 1.44 min, the bias from −0.62 to −0.04 min, and brought P90
+  coverage from 94% to 90%. The factors are relative to the trained model's own predictions (abdomen ×1.03,
+  brain ×0.83), not to the baseline's.
 - **Template and example.** `GET /ai/calibration-import/template` gives the layout;
   `GET /ai/calibration-import/sample` a synthetic export of a made-up department whose abdomen rooms run 15%
   longer and brain rooms 10% shorter than the model's prior. A check of the 400-row example recovers them
@@ -188,8 +221,8 @@ How to read it:
   site and the routing is approved at once, so there is little to overlap; the patient still needs the IV line
   and screen after arrival. On one day the pre-alert was 6 minutes *worse*: a routine patient started in the
   held room because their predicted room time ended before the emergency would be ready, then ran 33 minutes.
-  The hold uses the median prediction (as the digital twin does); protecting the room at P90 would trade routine
-  waiting for emergency time and has not been tested.
+  The hold uses the median prediction (as the digital twin does). Judging it at P90 instead was tested (below)
+  and did not help.
 - **Most of the gain comes from doing the readiness work before arrival (median 8.4 min).** That is a process
   change, an ambulance crew placing the line and reporting the screen, which a department could also get with a
   phone call and a paper checklist. The software's part is carrying that information to the CT team and holding
@@ -202,7 +235,25 @@ These are simulation results on synthetic data with a model of ETA error, from t
 wall-clock optimiser budget (runs under different CPU load can differ slightly). They are not evidence about a
 real department.
 
+**Holding the room at P90 instead of P50.** A routine patient may start in a held room only if its predicted
+room time ends before the emergency is expected to be ready. Judging that by the routine patient's P90 rather
+than its median was compared on 30 paired days per ETA (the pre-alert arm, identical plans with the
+deterministic optimiser, 16 Dec 2026):
+
+| Pre-alert ETA | Days the rule changed anything | Door-to-CT, mean change | Better / worse days | Room empty before the emergency, mean |
+|---|---|---|---|---|
+| 15 min | 5 of 30 | +0.01 min | 1 / 2 | 8.3 → 10.7 min |
+| 30 min | 8 of 30 | −0.06 min | 4 / 2 | 7.9 → 12.0 min |
+
+The longest door-to-CT did not change (24.5 and 21.6 min) and no emergency passed 25 minutes under either rule.
+The P90 rule kept the room empty 2–4 minutes longer per pre-alert on average (up to 21 minutes on single days),
+time taken from routine patients, for no measurable emergency gain, so the median rule stays. The 6-minute
+overrun above came from a run with the wall-clock optimiser, whose plans differ; it did not recur in these runs.
+Reproduce with `--hold p50` and `--hold p90` (commands below).
+
 ```bash
 cd backend
 python scripts/prealert_effect.py --seeds 20 --eta 15     # 3 simulated days per seed, each in its own database
+SMARTCT_OPTIMIZER_DETERMINISTIC=true python scripts/prealert_effect.py --seeds 30 --eta 15 --hold p50
+SMARTCT_OPTIMIZER_DETERMINISTIC=true python scripts/prealert_effect.py --seeds 30 --eta 15 --hold p90
 ```

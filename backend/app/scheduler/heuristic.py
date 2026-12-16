@@ -48,7 +48,7 @@ def greedy_schedule(jobs: list[Job], machines: dict[str, MachineState], now: flo
             d = job.durations[mid].q(quantile)
             ready_room = max(free[mid] + co, now)
             start = push_past_down(max(ready_room, job.release_on(mid)), d, ms.down_windows)
-            penalty = 0.0 if (job.is_emergency or mid == job.preferred_machine) else lane_tolerance
+            penalty = 0.0 if (job.is_emergency or job.in_lane(mid)) else lane_tolerance
             score = start + (job.durations[mid].pre_scan if job.is_emergency else 0.0) + penalty
             if best is None or score < best[0] - 1e-9:
                 # idle: how long the room would stand empty only because this patient is not ready yet

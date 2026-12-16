@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import secrets
 from collections.abc import Iterator
 from contextlib import contextmanager
 
@@ -10,6 +11,8 @@ from fastapi import Depends, Header, HTTPException, Query, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
+from app.core.errors import CsrfFailed
 from app.core.permissions import Perm, audiences_for, has_perm
 from app.core.security import decode_token
 from app.database.session import SessionLocal, get_db
@@ -17,21 +20,43 @@ from app.models import User
 from app.services.audit import audit
 
 bearer = HTTPBearer(auto_error=False, description="JWT from POST /api/v1/auth/login")
+SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+CSRF_HEADER = "X-CSRF-Token"
+
+
+def csrf_ok(sent: str | None, expected: object) -> bool:
+    return isinstance(expected, str) and bool(expected) and bool(sent) and \
+        secrets.compare_digest(sent.encode(), expected.encode())
 
 
 def get_current_user(request: Request, creds: HTTPAuthorizationCredentials | None = Depends(bearer),
                      db: Session = Depends(get_db)) -> User:
-    if creds is None or creds.scheme.lower() != "bearer":
+    """A bearer header (scripts, API clients, Swagger) or the browser's HttpOnly session cookie.
+
+    A change made through the cookie must carry the session's CSRF token in ``X-CSRF-Token``: the browser attaches
+    the cookie to requests from any page of the same site (other ports on localhost included), but only this
+    application's page knows the token.
+    """
+    via = "bearer"
+    if creds is not None and creds.scheme.lower() == "bearer":
+        token = creds.credentials
+    else:
+        via, token = "cookie", request.cookies.get(get_settings().session_cookie_name)
+    if not token:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Not authenticated", headers={"WWW-Authenticate": "Bearer"})
     try:
-        payload = decode_token(creds.credentials)
+        payload = decode_token(token)
         user = db.get(User, int(payload["sub"]))
     except (jwt.PyJWTError, KeyError, ValueError):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid or expired token",
                             headers={"WWW-Authenticate": "Bearer"}) from None
     if user is None or not user.is_active:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "User inactive or unknown")
+    if via == "cookie" and request.method not in SAFE_METHODS and \
+            not csrf_ok(request.headers.get(CSRF_HEADER), payload.get("csrf")):
+        raise CsrfFailed(f"A change made with the session cookie needs this session's {CSRF_HEADER} header")
     request.state.user = user
+    request.state.session_csrf = payload.get("csrf") if via == "cookie" else None
     return user
 
 

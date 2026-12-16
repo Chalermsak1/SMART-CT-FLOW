@@ -132,7 +132,16 @@ def preferred_lane(*, contrast: bool, category: str, mobility: str, isolation: b
 
 
 def lane_machine(lane: str) -> str:
+    """The lane's reference room. A department may add rooms to a lane; they work like this one."""
     return "CT-1" if lane == "fast_track" else "CT-2"
+
+
+REFERENCE_ROOMS = frozenset(m["id"] for m in MACHINES)  # never removed; the benefit study models exactly these
+
+
+def lane_rooms(specs: dict[str, MachineSpec], lane: str) -> frozenset[str]:
+    """Every room of a lane: a second complex room is as much "in lane" for a complex patient as CT-2."""
+    return frozenset(mid for mid, s in specs.items() if s.lane == lane) | {lane_machine(lane)}
 
 
 def compatibility(spec: MachineSpec, *, protocol: str, contrast: bool, category: str, mobility: str,

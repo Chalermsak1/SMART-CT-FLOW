@@ -82,7 +82,7 @@ def evaluate_solution(jobs: list[Job], machines: dict[str, MachineState], sol: S
             shift_total += abs(d)
             if abs(d) >= 5:
                 shifted += 1
-        if p.machine_id != j.preferred_machine:
+        if not j.in_lane(p.machine_id):
             lane_off += 1
         if p.changeover > 0:
             changeovers += 1

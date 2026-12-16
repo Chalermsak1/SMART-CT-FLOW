@@ -8,7 +8,11 @@ import becomes the starting point that live recalibration refines as the departm
 
 Privacy: columns that look like identifiers (HN, names, national ID, phone, address, birth date, accession) are
 refused before any row is read, and only aggregates are kept (factors, counts, error metrics), never the rows.
-The baseline model is tuned; a trained quantile model, if one is active, is not changed.
+
+Models: the transparent baseline is always tuned (it is what live recalibration starts from). If a trained quantile
+model is in use, the check is made against that model and the same kind of per-protocol factor and spread is
+fitted on top of its own calibration; that adjustment belongs to that model version and is re-applied whenever it is
+activated. A model trained later is not tuned by an earlier import, since the rows are not kept to re-fit it.
 """
 
 from __future__ import annotations
@@ -25,7 +29,15 @@ import numpy as np
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from app.ai.duration import BaselineDurationModel, DurationInput, baseline_spread
+from app.ai.duration import (
+    BaselineDurationModel,
+    DurationInput,
+    QuantileGBMDurationModel,
+    baseline_spread,
+    conformal_factors,
+    encode,
+    reference_room,
+)
 from app.core import catalog as C
 from app.core.errors import ValidationFailed
 from app.models import ModelVersion, User
@@ -62,7 +74,6 @@ CATEGORIES = {"opd": "OPD", "ipd": "IPD", "icu": "ICU", "er": "ER", "ed": "ER", 
               "refer": "TRANSFER"}
 MOBILITY = {"ambulatory": "ambulatory", "walk": "ambulatory", "walking": "ambulatory", "wheelchair": "wheelchair",
             "stretcher": "stretcher", "bed": "stretcher", "trolley": "stretcher", "icu": "icu", "ventilated": "icu"}
-MACHINES = {"ct_1": "CT-1", "ct1": "CT-1", "1": "CT-1", "ct_2": "CT-2", "ct2": "CT-2", "2": "CT-2"}
 
 
 class ImportRefused(ValidationFailed):
@@ -100,6 +111,13 @@ def _date(s: str) -> datetime | None:
 def _time(s: str) -> timedelta:
     m = re.fullmatch(r"(\d{1,2})[:.](\d{2})(?::\d{2})?", s.strip())
     return timedelta(hours=int(m.group(1)), minutes=int(m.group(2))) if m and int(m.group(1)) < 24 else timedelta(0)
+
+
+def _machine(s: str) -> str | None:
+    """CT-1, ct1, "2", CT-3 ... -> the room id, if the department has that room (otherwise the column is ignored)."""
+    m = re.fullmatch(r"(?:ct_?)?([0-9a-z]{1,5})", _key(s)) if s else None
+    mid = f"CT-{m.group(1).upper()}" if m else None
+    return mid if mid and reference_room(mid) else None
 
 
 def _protocol(s: str) -> str | None:
@@ -169,20 +187,63 @@ def parse(text: str) -> tuple[list[Row], dict[str, int], list[str]]:
         category = CATEGORIES.get(_word(cells["category"]), "OPD")
         mobility = MOBILITY.get(_word(cells["mobility"]), "icu" if category == "ICU" else "ambulatory")
         x = DurationInput(protocol=proto, contrast=cw in YES, mobility=mobility, category=category,
-                          machine_id=MACHINES.get(_key(cells["machine"])), weight_kg=weight)
+                          machine_id=_machine(cells["machine"]), weight_kg=weight)
         rows.append(Row(day + _time(cells["time"]) + timedelta(microseconds=n), x, y))
     rows.sort(key=lambda r: r.when)
     return rows, skipped, ignored
 
 
-def _metrics(model: BaselineDurationModel, rows: list[Row]) -> dict:
-    preds = [model.predict(r.x) for r in rows]
+def _scores(q: np.ndarray, rows: list[Row]) -> dict:
+    """Error metrics of P50/P80/P90 predictions (columns of q) against the rows' room times."""
     y = np.array([r.y for r in rows])
-    p50 = np.array([p.p50 for p in preds])
-    return {"n": len(rows), "mae_min": round(float(np.mean(np.abs(y - p50))), 2),
-            "bias_min": round(float(np.mean(y - p50)), 2),
-            "p80_coverage": round(float(np.mean(y <= np.array([p.p80 for p in preds]))), 3),
-            "p90_coverage": round(float(np.mean(y <= np.array([p.p90 for p in preds]))), 3)}
+    return {"n": len(rows), "mae_min": round(float(np.mean(np.abs(y - q[:, 0]))), 2),
+            "bias_min": round(float(np.mean(y - q[:, 0])), 2),
+            "p80_coverage": round(float(np.mean(y <= q[:, 1])), 3),
+            "p90_coverage": round(float(np.mean(y <= q[:, 2])), 3)}
+
+
+def _metrics(model: BaselineDurationModel, rows: list[Row]) -> dict:
+    return _scores(np.array([[p.p50, p.p80, p.p90] for p in (model.predict(r.x) for r in rows)]), rows)
+
+
+def _protocol_factors(by_proto: dict[str, list[float]], hold: list[Row]) -> tuple[dict[str, float], dict]:
+    factors, per = {}, {}
+    for proto, ratios in sorted(by_proto.items()):
+        n, med = len(ratios), statistics.median(ratios)
+        f = max(0.8, min(1.25, 1 + (med - 1) * n / (n + SHRINK))) if n >= MIN_SAMPLES else 1.0
+        if n >= MIN_SAMPLES:
+            factors[proto] = round(f, 4)
+        per[proto] = {"n_fit": n, "median_ratio": round(med, 3), "factor": round(f, 3),
+                      "n_holdout": sum(1 for r in hold if r.x.protocol == proto)}
+    return factors, per
+
+
+def _fit_trained(model: QuantileGBMDurationModel, fit: list[Row], hold: list[Row]) -> dict:
+    """The same per-protocol factor and conformal spread, fitted against a trained model's own calibrated
+    quantiles (without any earlier local adjustment, so re-checking the same file gives the same result)."""
+    xf = np.array([encode(r.x) for r in fit], dtype=float)
+    raw = model._calibrated(xf)
+    by_proto: dict[str, list[float]] = {}
+    for r, p50 in zip(fit, raw[:, 0], strict=True):
+        by_proto.setdefault(r.x.protocol, []).append(r.y / max(float(p50), 0.5))
+    factors, per = _protocol_factors(by_proto, hold)
+    spread: dict[float, float] = {}
+    if len(fit) >= MIN_SPREAD:
+        c = conformal_factors(raw * model.local_scale(xf, factors, {}), np.array([r.y for r in fit]))
+        spread = {q: min(1.6, max(0.8, c[q])) for q in (0.8, 0.9)}
+
+    def predict(rows: list[Row], tuned: bool) -> np.ndarray:
+        x = np.array([encode(r.x) for r in rows], dtype=float)
+        q = model._calibrated(x) * model.local_scale(x, factors, spread) if tuned else model._raw(x)
+        return np.sort(np.maximum(q, 0.5), axis=1)
+
+    current, imported = _scores(predict(hold, False), hold), _scores(predict(hold, True), hold)
+    for proto, d in per.items():
+        sub = [r for r in hold if r.x.protocol == proto]
+        if sub:
+            d["holdout_mae_current"] = _scores(predict(sub, False), sub)["mae_min"]
+            d["holdout_mae_imported"] = _scores(predict(sub, True), sub)["mae_min"]
+    return {"factors": factors, "spread": spread, "per_protocol": per, "current": current, "imported": imported}
 
 
 def _prior(base: BaselineDurationModel) -> BaselineDurationModel:
@@ -205,14 +266,7 @@ def preview(text: str) -> dict:
     by_proto: dict[str, list[float]] = {}
     for r in fit:
         by_proto.setdefault(r.x.protocol, []).append(r.y / prior.predict(r.x).p50)
-    factors, per = {}, {}
-    for proto, ratios in sorted(by_proto.items()):
-        n, med = len(ratios), statistics.median(ratios)
-        f = max(0.8, min(1.25, 1 + (med - 1) * n / (n + SHRINK))) if n >= MIN_SAMPLES else 1.0
-        if n >= MIN_SAMPLES:
-            factors[proto] = round(f, 4)
-        per[proto] = {"n_fit": n, "median_ratio": round(med, 3), "factor": round(f, 3),
-                      "n_holdout": sum(1 for r in hold if r.x.protocol == proto)}
+    factors, per = _protocol_factors(by_proto, hold)
     calibrated = BaselineDurationModel(base.specs, calibration=factors, history_weight=base.history_weight,
                                        model_sigma=base.model_sigma)
     spread = baseline_spread(calibrated, [r.x for r in fit], [r.y for r in fit]) if len(fit) >= MIN_SPREAD else {}
@@ -225,10 +279,19 @@ def preview(text: str) -> dict:
             d["holdout_mae_current"], d["holdout_mae_imported"] = _metrics(base, sub)["mae_min"], _metrics(tuned, sub)["mae_min"]
     # P90 coverage on n held-out rows is itself uncertain (SE ≈ √(0.09/n)): within two SEs of 90%, or no further
     # from it than today, counts as holding its target.
+    baseline = {"factors": factors, "spread": {f"p{int(q * 100)}": round(v, 4) for q, v in sorted(spread.items())}}
+    model: dict = {"kind": "baseline"}
+    trained = registry.active if isinstance(registry.active, QuantileGBMDurationModel) else None
+    if trained is not None:
+        t = _fit_trained(trained, fit, hold)
+        factors, spread, per, current, imported = t["factors"], t["spread"], t["per_protocol"], t["current"], t["imported"]
+        model = {"kind": "trained", "version_id": registry.active_version_id, "label": trained.label}
     tol = round(2 * math.sqrt(0.09 / len(hold)), 3)
     better = imported["mae_min"] < current["mae_min"] and \
         abs(imported["p90_coverage"] - 0.9) <= max(tol, abs(current["p90_coverage"] - 0.9))
     return {
+        "model": model,
+        "baseline": baseline,
         "rows": {"read": len(rows) + sum(skipped.values()), "used": len(rows), "skipped": skipped},
         "ignored_columns": ignored,
         "split": {"fit": len(fit), "holdout": len(hold), "first": fit[0].when.date().isoformat(),
@@ -237,8 +300,9 @@ def preview(text: str) -> dict:
         "factors": factors, "spread": {f"p{int(q * 100)}": round(v, 4) for q, v in sorted(spread.items())},
         "per_protocol": per, "holdout": {"current": current, "imported": imported},
         "better_on_holdout": better, "p90_tolerance": tol, "applied": False,
-        "note": "Checked on the later 30% of your data, which the fit did not see. The baseline model is tuned; a "
-                "trained quantile model, if active, is not.",
+        "note": "Checked on the later 30% of your data, which the fit did not see, against the model in use"
+                + (f" (the trained model {model['label']}); applying tunes it and the baseline." if trained is not None
+                   else " (the baseline). A trained model activated later is not tuned by this import."),
     }
 
 
@@ -256,12 +320,19 @@ def prior_calibration(db: Session) -> tuple[dict[str, float], dict[float, float]
 
 
 def summary(mv: ModelVersion | None) -> dict | None:
+    from app.services.predictions import registry
+
     if mv is None:
         return None
+    t = mv.params.get("trained")
+    tuned = [{"kind": "baseline"}] + ([{"kind": "trained", "version_id": t["version_id"]}] if t else [])
+    in_use = registry.active_version_id
     return {"version_id": mv.id, "version": mv.version, "applied_at": mv.trained_at.isoformat(),
             "rows": mv.n_train + mv.n_test, "fit": mv.n_train, "holdout": mv.n_test, "note": mv.notes,
-            "factors": mv.params.get("factors", {}), "date_range": mv.params.get("date_range"),
-            "holdout_check": mv.metrics.get("holdout")}
+            "factors": t["factors"] if t else mv.params.get("factors", {}),
+            "date_range": mv.params.get("date_range"), "holdout_check": mv.metrics.get("holdout"),
+            "checked_against": mv.params.get("model", {"kind": "baseline"}), "tuned_models": tuned,
+            "active_model_tuned": in_use is None or bool(t and t["version_id"] == in_use)}
 
 
 def apply(db: Session, text: str, *, user: User, note: str | None) -> dict:
@@ -275,16 +346,39 @@ def apply(db: Session, text: str, *, user: User, note: str | None) -> dict:
                       is_active=True, n_train=rep["split"]["fit"], n_test=rep["split"]["holdout"],
                       metrics={"holdout": rep["holdout"], "per_protocol": rep["per_protocol"],
                                "better_on_holdout": rep["better_on_holdout"], "rows": rep["rows"]},
-                      params={"factors": rep["factors"],
-                              "spread": {str(int(k[1:]) / 100): v for k, v in rep["spread"].items()},
-                              "date_range": [rep["split"]["first"], rep["split"]["last"]]},
+                      params={"factors": rep["baseline"]["factors"], "spread": _stored(rep["baseline"]["spread"]),
+                              "date_range": [rep["split"]["first"], rep["split"]["last"]], "model": rep["model"],
+                              **({"trained": {"version_id": rep["model"]["version_id"], "factors": rep["factors"],
+                                              "spread": _stored(rep["spread"])}}
+                                 if rep["model"]["kind"] == "trained" else {})},
                       created_by=user.id, notes=(note or None) and note[:300])
     db.add(mv)
     db.flush()
     audit(db, user=user, action="model.import_calibration", entity_type="model", entity_id=mv.id,
-          detail={"rows": rep["rows"], "factors": rep["factors"], "holdout": rep["holdout"]})
+          detail={"rows": rep["rows"], "model": rep["model"], "factors": rep["factors"], "holdout": rep["holdout"]})
     recalibrate(db)
+    sync_active_model(db)
     return {**rep, "applied": True, "version_id": mv.id, "version": mv.version}
+
+
+def _stored(spread: dict[str, float]) -> dict[str, float]:
+    return {str(int(k[1:]) / 100): v for k, v in spread.items()}  # "p80" -> "0.8" (JSON keys)
+
+
+def sync_active_model(db: Session) -> None:
+    """Give the trained model in use the active import's adjustment if the import was fitted against that very
+    version, and clear it otherwise. Called on apply/remove, on activation and at start-up."""
+    from app.services.predictions import registry
+
+    model = registry.active
+    if not isinstance(model, QuantileGBMDurationModel):
+        return
+    mv = active(db)
+    t = mv.params.get("trained") if mv is not None else None
+    if t and t.get("version_id") == registry.active_version_id:
+        model.set_local(t["factors"], {float(q): f for q, f in t["spread"].items()})
+    else:
+        model.set_local({}, {})
 
 
 def remove(db: Session, *, user: User) -> bool:
@@ -297,6 +391,7 @@ def remove(db: Session, *, user: User) -> bool:
     audit(db, user=user, action="model.remove_import", entity_type="model", entity_id=mv.id)
     db.flush()
     recalibrate(db)
+    sync_active_model(db)
     return True
 
 

@@ -91,7 +91,7 @@ deployment).
 
 | UI | Backend |
 |---|---|
-| Sign-in dialog, role badge, sign-out | `POST /api/v1/auth/login`, `GET /auth/me`; token kept in `sessionStorage` |
+| Sign-in dialog, role badge, sign-out | `POST /api/v1/auth/login` (`session: "cookie"`), `GET /auth/me`, `POST /auth/logout`; the session token is in an HttpOnly cookie the page cannot read, and every change request carries the session's CSRF token |
 | Live view: machine cards, queues, P50/P90 countdowns, KPIs, prep bays | `GET /queue/snapshot` + `snapshot` pushes on `/ws/operations` |
 | Connection pill (Live / Reconnecting / Polling) | `/ws/operations`: the client sends `{"type":"auth","token":…}` as its first message (a token in the URL is refused with close code 4400, missing/invalid auth closes with 4401); exponential back-off + jitter; REST polling every 5 s while the socket is down; last state kept with a banner |
 | Inject Emergency → routing preview | `POST /emergencies/what-if` (CP-SAT dry run per scanner, nothing saved); *Pre-alert (on the way)* with an expected arrival, the alert's source and what is known of CT readiness |
@@ -108,7 +108,7 @@ deployment).
 | Digital Twin → *Server validation* | `POST /analytics/simulate` (independent Python DES, traditional vs. smart) |
 | Digital Twin → *Measured benefit* | `GET /analytics/benefit` (stored 200-day study: smart vs a strong and a typical traditional department per scenario, 95% intervals, single days, prediction coverage, sensitivity) and `POST /analytics/benefit/run` (fresh seeds, `analytics:run`) |
 | Digital Twin → *Shadow Mode* | `POST /shadow/run` (live snapshot: current schedule vs. AI plan by strategy; full-day replay: traditional vs. smart) and `GET /shadow/results`; marked *Not committed*, active version shown unchanged |
-| AI Predictor → *Fit to your hospital* | opening hours and emergency targets (`GET`/`PUT /department/settings`, `department:settings`); each room's ED transport time, staff on site, injector priming, weight limit, ICU (`GET /machines`, `PUT /machines/{id}/settings`, `machines:write`); **Tune predictions with your own room times**: a CSV of past room times without identifiers, checked on its later 30% (`POST /ai/calibration-import/preview`, `analytics:run`) and applied as the starting point of live recalibration (`/apply`, `DELETE /active`, `ai:train`) |
+| AI Predictor → *Fit to your hospital* | opening hours and emergency targets (`GET`/`PUT /department/settings`, `department:settings`); each room's ED transport time, staff on site, injector priming, weight limit, ICU (`GET /machines`, `PUT /machines/{id}/settings`, `machines:write`); **Add a CT room** that works like its lane's reference room, and remove one that was never used (`POST /machines`, `DELETE /machines/{id}`, `department:settings`); **Tune predictions with your own room times**: a CSV of past room times without identifiers, checked on its later 30% (`POST /ai/calibration-import/preview`, `analytics:run`) and applied as the starting point of live recalibration (`/apply`, `DELETE /active`, `ai:train`) |
 | AI Predictor → *Live operations models* | `POST /ai/predict/duration`, `GET /ai/forecast/emergencies`, `GET /analytics/process-mining`, `GET /ai/accuracy` (live P80/P90 coverage against the 80/90% targets and how the active model is calibrated) |
 
 Buttons a role may not use are disabled with an explanation; the server enforces the same RBAC
@@ -154,7 +154,8 @@ Buttons a role may not use are disabled with an explanation; the server enforces
   function where the pathway waits for it, IV line) whose open items delay the release in routing and planning.
   An emergency board with today's door-to-CT against the department's targets. Opening hours that drive the
   planner's overtime, the utilisation KPI and the day's booking; each room's local facts (ED transport time,
-  staff on site, injector, weight limit, ICU). An import of the department's own past room times (CSV, identifier
+  staff on site, injector, weight limit, ICU), and adding a CT room (a copy of its lane's reference room that
+  joins the plan once a re-optimisation using it is approved). An import of the department's own past room times (CSV, identifier
   columns refused, only aggregates kept) that is fitted on the earlier 70%, checked on the later 30% and, once an
   authorised user applies it, becomes the starting point of live recalibration. All versioned and audited. See
   [`docs/HOSPITAL_FIT.md`](docs/HOSPITAL_FIT.md).
@@ -167,7 +168,7 @@ Buttons a role may not use are disabled with an explanation; the server enforces
   See [`docs/BENEFIT.md`](docs/BENEFIT.md).
 - **Shadow Mode.** Runs the optimiser or a full-day replay beside operations on a read-only session guard
   (any write raises); compares outcomes; never commits a schedule.
-- **Platform.** 99 REST operations under `/api/v1`, 9 FHIR R4 operations and `/health`; WebSocket
+- **Platform.** 102 REST operations under `/api/v1`, 9 FHIR R4 operations and `/health`; WebSocket
   `/ws/operations` (JWT in the first message — never in the URL, topics, ping/pong), JWT + 7-role RBAC, audit trail (incl. denied attempts),
   idempotency keys, login rate limiting, request IDs, security headers, Alembic migrations
   (PostgreSQL; SQLite fallback), Redis pub/sub fan-out when configured (with per-process client presence,
@@ -228,7 +229,9 @@ protection, immutable versions / approval / rollback / idempotency, re-planning 
 proposals invalidated by another approval, RBAC and API security, predictions and calibration, notifications + WebSocket, FHIR, Shadow
 Mode isolation (table fingerprints unchanged), transfers, scenarios, 95 / 120 / 200-patient scale runs, the
 DICOM worklist / MPPS workflow (including real DICOM associations over TCP) and Room free, pre-arrival alerts
-(routing for the arrival, room hold, readiness, ETA, stand-down, targets), department hours and room settings,
+(routing for the arrival, room hold, readiness, ETA, stand-down, targets), department hours and room settings, a
+third CT room (planned, scanned in, routed to, replayed by Shadow Mode, removable only while unused), browser
+sessions (HttpOnly cookie, CSRF token, WebSocket origin check),
 the room-time import (identifier refusal, later-data check, live recalibration from it), schema upgrades of an existing
 database (and, with `SMARTCT_TEST_POSTGRES_URL` pointing at a disposable PostgreSQL, the migrations on an empty
 one), and the benefit study (baselines, CT downtime, prediction error, coverage, interval statistics, and that the
@@ -244,7 +247,7 @@ Browser end-to-end checks (headless Chromium through `playwright-core`; install 
 
 | Script | Checks |
 |---|---|
-| `npm run e2e:backend` | sign-in, live data, emergency propose → approve across roles, pre-alert → held room → readiness → stand-down, clinical priority, downtime re-plan, rollback, notifications, Shadow Mode, benefit study (intervals, coverage, live re-run), transfer referral workflow, predictor panels, room settings and the room-time import check, optional server restart → reconnection (`E2E_STOP_CMD` / `E2E_START_CMD`), offline fallback |
+| `npm run e2e:backend` | sign-in, live data, emergency propose → approve across roles, pre-alert → held room → readiness → stand-down, clinical priority, downtime re-plan, rollback, notifications, Shadow Mode, benefit study (intervals, coverage, live re-run), transfer referral workflow, predictor panels, room settings, the room-time import check, adding and removing a CT room, optional server restart → reconnection (`E2E_STOP_CMD` / `E2E_START_CMD`), offline fallback |
 | `npm run e2e:a11y` | axe-core WCAG 2.0–2.2 A/AA rules on the sign-in dialog and every view, server mode and offline demo |
 | `npm run e2e:demo` | the 14 frontend acceptance checks in the offline demo |
 
@@ -254,7 +257,9 @@ frontend lint / type check / unit tests / build, and the three browser suites ag
 ## Configuration
 
 See [`backend/.env.example`](backend/.env.example). Key variables: `SMARTCT_DATABASE_URL`,
-`SMARTCT_REDIS_URL`, `SMARTCT_JWT_SECRET`, `SMARTCT_DEMO_PASSWORD`, `SMARTCT_CORS_ORIGINS`,
+`SMARTCT_REDIS_URL`, `SMARTCT_JWT_SECRET`, `SMARTCT_DEMO_PASSWORD`, `SMARTCT_CORS_ORIGINS` (also the UI origins
+whose WebSocket may use the session cookie), `SMARTCT_SESSION_COOKIE_SECURE` (default: on in production, so serve
+the UI over HTTPS there),
 `SMARTCT_SIM_SPEED`, `SMARTCT_SIM_AUTOSTART`, `SMARTCT_OPTIMIZER_TIME_LIMIT_S`, `SMARTCT_PLANNING_QUANTILE`,
 `SMARTCT_OPTIMIZER_DETERMINISTIC` (same input → same plan under any CPU load; on by default only in the test
 environment), `SMARTCT_DICOM_ENABLED` / `_PORT` / `_AE_TITLE` / `_ALLOWED_AETS` (the scanner gateway), `SMARTCT_SYNTHETIC_PROFILE` (`empirical`, the default, uses the public-data profiles;
@@ -282,10 +287,15 @@ environment), `SMARTCT_DICOM_ENABLED` / `_PORT` / `_AE_TITLE` / `_ALLOWED_AETS` 
 - Pre-alerts are typed in by staff: no ambulance, GPS or EMS system is connected, and the ETA error is synthetic.
   In the live simulation a pre-alert alone shortened door-to-CT by a median 0.4 min (better on 11 of 18 paired
   days, once 6 min worse); with the IV line and screen done before arrival by 8.4 min, a gain that comes mostly from
-  that process change rather than the software (`docs/HOSPITAL_FIT.md`). Which pathways wait for kidney function is
+  that process change rather than the software (`docs/HOSPITAL_FIT.md`). Holding the room on the routine patient's
+  P90 instead of its median was tested and dropped: no measurable emergency gain, 2–4 min more empty room per
+  pre-alert. Which pathways wait for kidney function is
   a demonstration protocol setting. Opening hours do not change the benefit study or the synthetic arrival windows,
-  and the department has exactly two CT rooms: rooms cannot be added or removed. The room-time import has been
-  tried only on synthetic exports; it tunes the baseline model, not a trained quantile model.
+  and an added CT room is live everywhere but the benefit study, the Digital Twin, Shadow Mode's whole-day replay
+  and the offline demo, which model the two reference rooms; a trained model predicts an added room as its lane's
+  reference room. The room-time import has been
+  tried only on synthetic exports. It adjusts a trained quantile model only for the version that was in use when
+  the file was checked, and a trained model's adjustment does not learn from live sessions.
 - FHIR R4 support is a mock adapter, not a certified interface. Its resources pass the HAPI FHIR R4
   validator with no errors and it accepts Synthea-generated patients, but no real HIS/RIS/PACS, HL7 v2,
   GPS or traffic integration exists.
@@ -310,10 +320,13 @@ environment), `SMARTCT_DICOM_ENABLED` / `_PORT` / `_AE_TITLE` / `_ALLOWED_AETS` 
   user re-checks and retries (no automatic retry; the load-test script does retry); within one process a
   lock serialises them. The Docker image runs one process by default.
 - The offline demo and the server use different simulation engines, so their numbers differ.
-- The access token lives in `sessionStorage` (cleared when the tab closes), so script injected into the page
-  could read it. The UI image's nginx sends a strict Content-Security-Policy (same-origin scripts and
-  connections only, no inline script, no framing) that blocks the usual ways to inject or exfiltrate; an
-  HttpOnly cookie with CSRF protection would remove that exposure and is the next step before real use.
+- Browser sessions use an HttpOnly, SameSite=Strict cookie (Secure and `__Host-` named in production, which
+  therefore needs HTTPS), so script injected into the page cannot read the token; changes also need the session's
+  CSRF token, because other ports on the same host count as the same site. Injected script could still act
+  within the open page, which the UI image's strict Content-Security-Policy (same-origin scripts and connections
+  only, no inline script, no framing) makes hard. Tokens are not revocable before they expire (8 h): signing out
+  deletes the cookie, but there is no server-side session list. Scripts and API clients still use bearer
+  tokens.
 - Accessibility: axe-core (WCAG 2.0–2.2 A/AA) passes on every view, and six colour tokens were darkened
   for 4.5:1 text contrast (`--color-subtle`, `--color-muted`, `--color-primary`, `--color-success`,
   `--color-warning`, `--color-teal` in `src/index.css`). Automated rules cover only part of WCAG; screen

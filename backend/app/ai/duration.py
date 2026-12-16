@@ -34,7 +34,14 @@ Z = {0.5: 0.0, 0.8: 0.8416212335729143, 0.9: 1.2815515655446004}
 PROTOCOL_CODES = list(C.PROTOCOLS)
 MOBILITY_CODES = ["ambulatory", "wheelchair", "stretcher", "icu"]
 CATEGORY_CODES = ["OPD", "IPD", "ICU", "ER", "TRANSFER"]
-MACHINE_CODES = ["CT-1", "CT-2"]
+MACHINE_CODES = ["CT-1", "CT-2"]  # the rooms a trained model knows (its training data)
+# Rooms a department added (id -> its lane's reference room). The baseline predicts them from their own spec; a
+# trained model, which has never seen them, predicts them as their reference room. Filled by DurationRegistry.set_rooms.
+ROOM_REFERENCE: dict[str, str] = {}
+
+
+def reference_room(machine_id: str) -> str | None:
+    return machine_id if machine_id in MACHINE_CODES else ROOM_REFERENCE.get(machine_id)
 EMERGENCY_CODES = ["none", *C.EMERGENCY_PROFILES]
 
 
@@ -58,7 +65,7 @@ class DurationInput:
             raise ValueError(f"unknown mobility {self.mobility}")
         if self.category not in CATEGORY_CODES:
             raise ValueError(f"unknown category {self.category}")
-        if self.machine_id is not None and self.machine_id not in MACHINE_CODES:
+        if self.machine_id is not None and reference_room(self.machine_id) is None:
             raise ValueError(f"unknown machine {self.machine_id}")
         if self.emergency_type is not None and self.emergency_type not in C.EMERGENCY_PROFILES:
             raise ValueError(f"unknown emergency type {self.emergency_type}")
@@ -229,7 +236,7 @@ def encode(x: DurationInput) -> list[float]:
     return [
         PROTOCOL_CODES.index(x.protocol), float(x.contrast), MOBILITY_CODES.index(x.mobility),
         CATEGORY_CODES.index(x.category), float(x.isolation),
-        MACHINE_CODES.index(x.machine_id) if x.machine_id else 0, float(x.iv_in_room),
+        MACHINE_CODES.index(reference_room(x.machine_id)) if x.machine_id else 0, float(x.iv_in_room),
         EMERGENCY_CODES.index(x.emergency_type or "none"),
         float(x.weight_kg) if x.weight_kg is not None else np.nan,
         float(x.prior_room_min) if x.prior_room_min is not None else np.nan,
@@ -249,6 +256,13 @@ class QuantileGBMDurationModel:
         self.algorithm = algorithm
         self.baseline = baseline or BaselineDurationModel()
         self.calibration = calibration or {}
+        self.local_factors: dict[str, float] = {}
+        self.local_spread: dict[float, float] = {}
+
+    def set_local(self, factors: dict[str, float], spread: dict[float, float]) -> None:
+        """A department's adjustment from its own imported room times (services.local_calibration): a per-protocol
+        factor and P80/P90 spread on top of the model's own calibration. Not saved with the model artifact."""
+        self.local_factors, self.local_spread = dict(factors), dict(spread)
 
     def _uncalibrated(self, X: np.ndarray) -> np.ndarray:
         # Small batches: a single thread avoids ~70 ms of OpenMP start-up per call (≈2–3 ms instead).
@@ -257,8 +271,20 @@ class QuantileGBMDurationModel:
         with threadpool_limits(1) if len(X) <= 256 else contextlib.nullcontext():
             return np.column_stack([np.asarray(self.models[q].predict(X), dtype=float).reshape(-1) for q in QUANTILES])
 
+    def _calibrated(self, X: np.ndarray) -> np.ndarray:
+        """With the model's own conformal calibration, without any local adjustment (P50, P80, P90 columns)."""
+        return self._uncalibrated(X) * np.array([self.calibration.get(q, 1.0) for q in QUANTILES])
+
+    def local_scale(self, X: np.ndarray, factors: dict[str, float] | None = None,
+                    spread: dict[float, float] | None = None) -> np.ndarray:
+        """Per-row multipliers for P50/P80/P90 from a local adjustment (1 where there is none)."""
+        factors = getattr(self, "local_factors", {}) if factors is None else factors  # older pickles lack it
+        spread = getattr(self, "local_spread", {}) if spread is None else spread
+        f = np.array([factors.get(PROTOCOL_CODES[int(i)], 1.0) for i in X[:, 0]], dtype=float)
+        return np.column_stack([f, f * spread.get(0.8, 1.0), f * spread.get(0.9, 1.0)])
+
     def _raw(self, X: np.ndarray) -> np.ndarray:
-        preds = self._uncalibrated(X) * np.array([self.calibration.get(q, 1.0) for q in QUANTILES])
+        preds = self._calibrated(X) * self.local_scale(X)
         return np.sort(np.maximum(preds, 0.5), axis=1)  # enforce P50 <= P80 <= P90
 
     def predict(self, x: DurationInput) -> DurationPrediction:
@@ -270,10 +296,13 @@ class QuantileGBMDurationModel:
         std = mean * math.sqrt(math.exp(sigma ** 2) - 1)
         scale = p50 / ref.p50
         phases = {k: {"p50": round(v["p50"] * scale, 3), "p90": round(v["p90"] * scale, 3)} for k, v in ref.phases.items()}
+        adjustments = {"reference_baseline_p50": round(ref.p50, 3)}
+        local = getattr(self, "local_factors", {})
+        if x.protocol in local:
+            adjustments["local_import_factor"] = round(local[x.protocol], 4)
         return DurationPrediction(p50=float(p50), p80=float(p80), p90=float(p90), mean=mean, std=std,
                                   uncertainty=float((p90 - p50) / p50), model=self.label,
-                                  components=ref.components, adjustments={"reference_baseline_p50": round(ref.p50, 3)},
-                                  phases=phases)
+                                  components=ref.components, adjustments=adjustments, phases=phases)
 
     def predict_batch(self, xs: list[DurationInput]) -> np.ndarray:
         return self._raw(np.array([encode(x) for x in xs], dtype=float))
@@ -427,6 +456,20 @@ class DurationRegistry:
     def activate(self, model: DurationModel, version_id: int | None) -> None:
         self.active = model
         self.active_version_id = version_id
+        ref = getattr(model, "baseline", None)  # a trained model's phase reference must know the added rooms too
+        if isinstance(ref, BaselineDurationModel) and ref is not self.baseline:
+            ref.specs = dict(self.baseline.specs)
+
+    def set_rooms(self, specs: dict[str, C.MachineSpec]) -> None:
+        """Bring the models' room table in line with the department's rooms (the database). Called whenever the
+        rooms are read for planning, so a room added in another API process is picked up on its next plan."""
+        extra = {mid: C.lane_machine(s.lane) for mid, s in specs.items() if mid not in MACHINE_CODES}
+        if extra != ROOM_REFERENCE:
+            ROOM_REFERENCE.clear()
+            ROOM_REFERENCE.update(extra)
+        for model in (self.baseline, getattr(self.active, "baseline", None)):
+            if isinstance(model, BaselineDurationModel):
+                model.specs = {**{k: v for k, v in model.specs.items() if k in MACHINE_CODES}, **specs}
 
     def reset(self) -> None:
         self.baseline = BaselineDurationModel()

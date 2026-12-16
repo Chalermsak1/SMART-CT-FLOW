@@ -57,6 +57,9 @@ def init_database() -> None:
 
             recalibrate(db)
         _restore_active_model(db)
+        from app.services.predictions import sync_rooms
+
+        sync_rooms(db)  # the prediction models learn the department's rooms (an added CT-3) before any request
 
 
 def _restore_active_model(db) -> None:  # noqa: ANN001
@@ -71,6 +74,9 @@ def _restore_active_model(db) -> None:  # noqa: ANN001
         return
     try:
         registry.activate(load_model(Path(mv.artifact_path)), mv.id)
+        from app.services.local_calibration import sync_active_model
+
+        sync_active_model(db)
         log.info("restored active duration model %s (%s)", mv.version, mv.algorithm)
     except Exception as exc:  # noqa: BLE001 - a missing artifact must not stop the API; stay on the baseline
         log.warning("active model %s could not be loaded (%s); using the baseline model", mv.version, exc)

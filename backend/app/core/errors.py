@@ -40,3 +40,8 @@ class ValidationFailed(DomainError):
 class Forbidden(DomainError):
     status_code = 403
     code = "forbidden"
+
+
+class CsrfFailed(DomainError):
+    status_code = 403
+    code = "csrf_failed"

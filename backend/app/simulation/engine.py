@@ -49,6 +49,8 @@ log = logging.getLogger("smartct.engine")
 OPS_LOCK = threading.RLock()  # serialises operational writes (engine ticks + mutating API calls)
 PREP_NOTIFY_LEAD_MIN = 15.0
 DELAY_NOTIFY_MIN = 20.0
+HOLD_QUANTILE = "p50"  # room hold judged on the routine patient's P50; P90 was tested and gave no gain
+# (docs/HOSPITAL_FIT.md, section 8; scripts/prealert_effect.py --hold p90)
 
 
 def _truth(row: SimTruth) -> Truth:
@@ -310,7 +312,8 @@ class Engine:
             ex = by_id[q.exam_id]
             if pending_em and not ex.is_emergency:
                 r_e = min(self._predicted_ready(by_id[p.exam_id], now, t1) for p in pending_em)
-                if start_at + (ex.est_p50 or 10.0) > r_e:
+                occupancy = (ex.est_p90 if HOLD_QUANTILE == "p90" else ex.est_p50) or 10.0
+                if start_at + occupancy > r_e:
                     break  # reservation hold for the approved emergency
             sess = self._start(db, ctx, st, m, q, ex, ets, now, start_at, lane)
 

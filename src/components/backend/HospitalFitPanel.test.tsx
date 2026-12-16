@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, api } from '../../api/client';
-import type { CalibrationReport, DepartmentSettings, MachineInfo } from '../../api/types';
+import type { CalibrationImportSummary, CalibrationReport, DepartmentSettings, MachineInfo } from '../../api/types';
 import { axeViolations } from '../../test/axe';
 import { renderWithBackend } from '../../test/render';
 import { CalibrationImportCard, DepartmentSettingsCard, RoomSettingsCard } from './HospitalFitPanel';
@@ -70,6 +70,44 @@ describe('RoomSettingsCard', () => {
     expect(toasts.at(-1)?.title).toBe('CT-2 settings saved');
   });
 
+  it('adds a CT room for a department manager; it joins the plan at the next approved re-optimisation', async () => {
+    vi.spyOn(api, 'machines').mockResolvedValue([room('CT-1', 1), room('CT-2', 1)]);
+    const add = vi.spyOn(api, 'addRoom').mockResolvedValue({ ...room('CT-3', 1), name: 'CT-3 Complex', reference: false });
+    const { toasts, refresh, container } = renderWithBackend(<RoomSettingsCard />, { perms: ['machines:write', 'department:settings'] });
+    const form = await screen.findByRole('group', { name: 'Add a CT room' });
+    fireEvent.change(within(form).getByLabelText('Room id'), { target: { value: 'ct-3' } });
+    fireEvent.change(within(form).getByLabelText('Name'), { target: { value: 'CT-3 Complex' } });
+    fireEvent.click(within(form).getByRole('radio', { name: /Complex/ }));
+    fireEvent.change(within(form).getByLabelText('Scanner AE title (DICOM)'), { target: { value: 'ct3' } });
+    expect(await axeViolations(container)).toEqual([]);
+    fireEvent.click(within(form).getByRole('button', { name: 'Add room' }));
+    await waitFor(() => expect(add).toHaveBeenCalledWith({ id: 'CT-3', name: 'CT-3 Complex', lane: 'complex', ae_title: 'CT3' }));
+    expect(await screen.findByRole('group', { name: 'CT-3' })).toBeTruthy();
+    expect(toasts.at(-1)).toMatchObject({ title: 'CT-3 added', message: expect.stringMatching(/re-optimis/) });
+    expect(refresh).toHaveBeenCalled();
+  });
+
+  it('removes an added room, never a reference one, and shows a refusal', async () => {
+    vi.spyOn(api, 'machines').mockResolvedValue([{ ...room('CT-1', 1), reference: true }, { ...room('CT-3', 2), reference: false }, { ...room('CT-4', 1), reference: false }]);
+    const rm = vi.spyOn(api, 'removeRoom').mockResolvedValueOnce(null).mockRejectedValueOnce(new ApiError(409, 'conflict', 'CT-4 has history; take it out of service instead'));
+    renderWithBackend(<RoomSettingsCard />, { perms: ['machines:write', 'department:settings'] });
+    const ct1 = await screen.findByRole('group', { name: 'CT-1' });
+    expect(within(ct1).queryByRole('button', { name: /Remove/ })).toBeNull();
+    fireEvent.click(within(screen.getByRole('group', { name: 'CT-3' })).getByRole('button', { name: 'Remove CT-3' }));
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'CT-3' })).toBeNull());
+    expect(rm).toHaveBeenCalledWith('CT-3');
+    fireEvent.click(within(screen.getByRole('group', { name: 'CT-4' })).getByRole('button', { name: 'Remove CT-4' }));
+    expect((await screen.findByRole('alert')).textContent).toMatch(/out of service/);
+  });
+
+  it('offers no room changes to a radiographer', async () => {
+    vi.spyOn(api, 'machines').mockResolvedValue([{ ...room('CT-3', 1), reference: false }]);
+    renderWithBackend(<RoomSettingsCard />, { perms: ['machines:write'] });
+    await screen.findByRole('group', { name: 'CT-3' });
+    expect(screen.queryByRole('group', { name: 'Add a CT room' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Remove CT-3' })).toBeNull();
+  });
+
   it('is read-only without machines:write', async () => {
     vi.spyOn(api, 'machines').mockResolvedValue([room('CT-1', 1)]);
     renderWithBackend(<RoomSettingsCard />, { perms: [] });
@@ -93,9 +131,32 @@ describe('CalibrationImportCard', () => {
     },
     better_on_holdout: true,
     p90_tolerance: 0.055,
+    model: { kind: 'baseline' },
+    baseline: { factors: { abdomen: 1.12, brain: 0.93 }, spread: { p80: 1.02, p90: 1.05 } },
     applied: false,
     note: 'Checked on the later 30% of your data.',
   };
+
+  const inUse: CalibrationImportSummary = {
+    version_id: 7, version: 'import-1', applied_at: '2026-12-16T07:00:00Z', rows: 400, fit: 280, holdout: 120, note: null,
+    factors: { abdomen: 1.12 }, date_range: ['2026-10-05', '2026-11-06'], holdout_check: report.holdout,
+    checked_against: { kind: 'baseline' }, tuned_models: [{ kind: 'baseline' }], active_model_tuned: true,
+  };
+
+  it('names the trained model the check was made against', async () => {
+    vi.spyOn(api, 'calibrationImport').mockResolvedValue(null);
+    vi.spyOn(api, 'calibrationSample').mockResolvedValue('csv');
+    vi.spyOn(api, 'previewCalibrationImport').mockResolvedValue({ ...report, model: { kind: 'trained', version_id: 4, label: 'duration-sklearn_hgb-v2' } });
+    renderWithBackend(<CalibrationImportCard />, { perms: ['analytics:run', 'ai:train'] });
+    fireEvent.click(await screen.findByRole('button', { name: 'Use the synthetic example' }));
+    expect((await screen.findByText(/Checked against the trained model/)).textContent).toMatch(/duration-sklearn_hgb-v2.*the baseline is tuned too/);
+  });
+
+  it('warns when the model in use was not part of the import', async () => {
+    vi.spyOn(api, 'calibrationImport').mockResolvedValue({ ...inUse, tuned_models: [{ kind: 'baseline' }, { kind: 'trained', version_id: 4 }], active_model_tuned: false });
+    renderWithBackend(<CalibrationImportCard />, { perms: ['analytics:run', 'ai:train'] });
+    expect((await screen.findByRole('status')).textContent).toMatch(/model in use now is not tuned by this import.*check the file again/);
+  });
 
   it('checks a synthetic example and applies it with a note', async () => {
     vi.spyOn(api, 'calibrationImport').mockResolvedValue(null);
@@ -128,7 +189,7 @@ describe('CalibrationImportCard', () => {
   });
 
   it('shows the import in use and lets an analyst stop using it', async () => {
-    vi.spyOn(api, 'calibrationImport').mockResolvedValue({ version_id: 7, version: 'import-1', applied_at: '2026-12-16T07:00:00Z', rows: 400, fit: 280, holdout: 120, note: 'RIS export', factors: { abdomen: 1.12 }, date_range: ['2026-10-05', '2026-11-06'], holdout_check: report.holdout });
+    vi.spyOn(api, 'calibrationImport').mockResolvedValue({ ...inUse, note: 'RIS export' });
     const rm = vi.spyOn(api, 'removeCalibrationImport').mockResolvedValue({ removed: true });
     renderWithBackend(<CalibrationImportCard />, { perms: ['analytics:run', 'ai:train'] });
     expect((await screen.findByText(/In use: import-1/)).textContent).toMatch(/400 rows, 2026-10-05 to 2026-11-06 · RIS export/);

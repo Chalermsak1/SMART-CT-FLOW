@@ -85,6 +85,39 @@ await step(page, 'server-views', async () => {
   await page.getByRole('button', { name: 'Sign out' }).click();
 });
 
+async function apiAs(user) {
+  const r = await fetch(new URL('api/v1/auth/login', BASE), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: user, password: PW }) });
+  const token = (await r.json()).access_token;
+  return (method, path, body) =>
+    fetch(new URL(`api/v1/${path}`, BASE), { method, headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: body ? JSON.stringify(body) : undefined });
+}
+
+await step(page, 'manager-views', async () => {
+  // Department managers see the room controls: the add-room form, and Remove on a room they added (paused, so no
+  // patient is sent to the room before it is removed again).
+  const call = await apiAs('radiologist');
+  await (await apiAs('radtech'))('POST', 'simulation/pause');
+  const added = await call('POST', 'machines', { id: 'CT-3', name: 'CT-3 Complex (audit)', lane: 'complex', ae_title: 'CT3' });
+  try {
+    ok(added.status === 201, `CT-3 added for the audit (${added.status})`);
+    await signIn.waitFor({ timeout: 10000 });
+    await signIn.getByLabel('Username').fill('radiologist');
+    await signIn.getByLabel('Password').fill(PW);
+    await signIn.getByRole('button', { name: 'Sign in' }).click();
+    await page.locator('#panel-live').getByText('Queue · approved schedule').first().waitFor({ timeout: 20000 });
+    await page.click('#tab-predictor');
+    const pr = page.locator('#panel-predictor');
+    await pr.getByRole('group', { name: 'Add a CT room' }).waitFor({ timeout: 20000 });
+    await pr.getByRole('button', { name: 'Remove CT-3' }).waitFor({ timeout: 10000 });
+    await audit('server · AI predictor as radiologist (add-room form, Remove CT-3)', '#panel-predictor');
+    await page.click('#tab-live');
+    await page.getByRole('button', { name: 'Sign out' }).click();
+  } finally {
+    info(`CT-3 removed after the audit: ${(await call('DELETE', 'machines/CT-3')).status}`);
+    await (await apiAs('radtech'))('POST', 'simulation/start');
+  }
+});
+
 await step(page, 'demo-views', async () => {
   await signIn.waitFor({ timeout: 10000 });
   await signIn.getByRole('button', { name: 'Continue with offline demo' }).click();

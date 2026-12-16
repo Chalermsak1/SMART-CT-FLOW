@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+from urllib.parse import urlsplit
 
 import jwt
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
@@ -39,9 +40,20 @@ def _user_from_token(token: object) -> User | None:
         return None
 
 
+def _cookie_origin_ok(ws: WebSocket) -> bool:
+    """The session cookie is honoured only for a page of this application: the browser's Origin must be the
+    API's own host (nginx in front keeps Host) or one of the configured UI origins. Otherwise any page could open
+    a socket that rides on the cookie (cross-site WebSocket hijacking)."""
+    origin = ws.headers.get("origin")
+    if not origin:
+        return False
+    return origin in get_settings().cors_origins or urlsplit(origin).netloc == ws.headers.get("host")
+
+
 @router.websocket("/ws/operations")
 async def operations(ws: WebSocket, topics: str | None = None) -> None:
-    """Authenticate with the FIRST message: ``{"type":"auth","token":"<JWT>"}`` (within 5 s).
+    """Authenticate with the FIRST message: ``{"type":"auth","token":"<JWT>"}`` (within 5 s), or, from the browser
+    UI, ``{"type":"auth"}`` with the HttpOnly session cookie (accepted only from an allowed Origin).
 
     Tokens are never accepted in the URL (``?token=`` is refused with close code 4400) because URLs are written
     to access logs. Missing/invalid authentication closes with 4401 (unless SMARTCT_WS_REQUIRE_AUTH=false, which
@@ -59,7 +71,10 @@ async def operations(ws: WebSocket, topics: str | None = None) -> None:
     try:
         first = json.loads(await asyncio.wait_for(ws.receive_text(), timeout=AUTH_TIMEOUT_S))
         if isinstance(first, dict) and first.get("type") == "auth":
-            user = _user_from_token(first.get("token"))
+            if first.get("token"):
+                user = _user_from_token(first.get("token"))
+            elif _cookie_origin_ok(ws):
+                user = _user_from_token(ws.cookies.get(get_settings().session_cookie_name))
     except (asyncio.TimeoutError, ValueError, TypeError):
         user = None
     except WebSocketDisconnect:

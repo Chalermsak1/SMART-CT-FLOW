@@ -4,7 +4,8 @@
 // `_at` / is an ISO string. All data served by the backend is synthetic.
 // ─────────────────────────────────────────────────────────────────────────────
 
-export type ApiMachineId = 'CT-1' | 'CT-2';
+/** A CT room id from the server (`GET /machines`): CT-1 and CT-2 always, plus any room the department added. */
+export type ApiMachineId = string;
 export type ApiProtocol = 'brain' | 'chest' | 'abdomen' | 'cta';
 export type ApiMobility = 'ambulatory' | 'wheelchair' | 'stretcher' | 'icu';
 export type ApiCategory = 'OPD' | 'IPD' | 'ICU' | 'ER' | 'TRANSFER';
@@ -20,11 +21,14 @@ export interface AuthUser {
   is_active: boolean;
   permissions: string[];
   audiences: string[];
+  /** Present for a browser (cookie) session: the token every change request must echo in X-CSRF-Token. */
+  csrf_token?: string;
 }
 
+/** Browser sign-in: the session token is in an HttpOnly cookie the page cannot read; only the CSRF token is returned. */
 export interface LoginResponse {
-  access_token: string;
-  token_type: 'bearer';
+  token_type: 'cookie';
+  csrf_token: string;
   expires_in: number;
   user: AuthUser;
 }
@@ -332,6 +336,16 @@ export interface MachineInfo {
   max_weight_kg: number;
   icu_capable: boolean;
   row_version: number;
+  /** CT-1 and CT-2, the reference rooms: never removed. Rooms the department added are not. */
+  reference?: boolean;
+}
+
+/** `POST /machines`: a new room works like its lane's reference room (CT-1 fast-track, CT-2 complex). */
+export interface NewRoom {
+  id: string;
+  name: string;
+  lane: 'fast_track' | 'complex';
+  ae_title: string;
 }
 
 export type MachineSettings = Pick<MachineInfo, 'transport_from_ed_min' | 'staff_ready' | 'injector_prime_min' | 'max_weight_kg' | 'icu_capable'>;
@@ -357,7 +371,13 @@ export interface CalibrationReport {
   p90_tolerance: number;
   applied: boolean;
   note: string;
+  /** The model the check (and the factors above) refer to: the one in use. */
+  model: ImportModelRef;
+  /** The baseline's own fit: always applied, it is the starting point of live recalibration. */
+  baseline: { factors: Record<string, number>; spread: Record<string, number> };
 }
+
+export type ImportModelRef = { kind: 'baseline' } | { kind: 'trained'; version_id: number | null; label?: string };
 
 export interface CalibrationImportSummary {
   version_id: number;
@@ -371,6 +391,10 @@ export interface CalibrationImportSummary {
   date_range: [string, string] | null;
   /** How the import did on its own later 30% when it was applied. */
   holdout_check: { current: HoldoutMetrics; imported: HoldoutMetrics } | null;
+  checked_against: ImportModelRef;
+  tuned_models: ImportModelRef[];
+  /** False when a trained model activated after the import is in use: the import does not adjust it. */
+  active_model_tuned: boolean;
 }
 
 export interface OpEvent {

@@ -14,6 +14,13 @@ checked). Measured: door-to-CT from the actual arrival, and the minutes the chos
 patient's room-in (what holding the room costs the routine queue).
 
     python scripts/prealert_effect.py --seeds 20 --eta 15
+
+Room-hold rule: a routine patient may start in a room held for a pre-alerted emergency only if its predicted
+occupancy ends before the emergency is expected to be ready. ``--hold p90`` judges that by the routine patient's
+P90 instead of its P50 (the rule in use). Compare the two on identical plans with SMARTCT_OPTIMIZER_DETERMINISTIC=true:
+
+    SMARTCT_OPTIMIZER_DETERMINISTIC=true python scripts/prealert_effect.py --seeds 30 --eta 15 --hold p50
+    SMARTCT_OPTIMIZER_DETERMINISTIC=true python scripts/prealert_effect.py --seeds 30 --eta 15 --hold p90
 """
 
 from __future__ import annotations
@@ -88,7 +95,12 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--seeds", type=int, default=20)
     ap.add_argument("--eta", type=float, default=15.0)
+    ap.add_argument("--hold", choices=("p50", "p90"), default="p50",
+                    help="routine patient's quantile the room hold checks against (p50 is the rule in use)")
     args = ap.parse_args()
+    from app.simulation import engine as engine_module
+
+    engine_module.HOLD_QUANTILE = args.hold
     rows = []
     for seed in range(1, args.seeds + 1):
         alert_at = 9 * 60 + (seed * 47) % (8 * 60)  # alerts spread over 09:00–17:00

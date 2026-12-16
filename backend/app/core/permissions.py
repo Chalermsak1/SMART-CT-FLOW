@@ -37,7 +37,8 @@ class Perm(StrEnum):
     TRAIN_MODELS = "ai:train"
     CONTROL_SIMULATION = "simulation:control"
     READ_AUDIT = "audit:read"
-    MANAGE_DEPARTMENT = "department:settings"  # opening hours and emergency targets (rooms: MANAGE_MACHINES)
+    MANAGE_DEPARTMENT = "department:settings"  # opening hours, emergency targets, adding/removing CT rooms
+    # (a room's own settings and status: MANAGE_MACHINES)
 
 
 _ALL = set(Perm)

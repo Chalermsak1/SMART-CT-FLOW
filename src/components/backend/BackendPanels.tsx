@@ -42,13 +42,13 @@ export function BackendKpis({ k }: { k: Kpis }) {
 
       <KpiShell icon={Gauge} label="Machine Utilization" tone="bg-primary/10 text-primary" footer="Room occupied ÷ elapsed service time (room-in → room ready)">
         <div className="space-y-2.5">
-          {(['CT-1', 'CT-2'] as const).map((m) => (
+          {Object.keys(k.utilization).sort().map((m, i) => (
             <div key={m}>
               <div className="num flex items-baseline justify-between text-[13px]">
                 <span className="font-medium text-ink-2">{m}</span>
                 <span className="text-[20px] font-semibold leading-none tracking-[-0.01em] text-ink">{pct(k.utilization[m] ?? 0)}</span>
               </div>
-              <Progress value={k.utilization[m] ?? 0} tone={m === 'CT-1' ? 'primary' : 'teal'} className="mt-1.5 h-1.5" label={`${m} utilization`} />
+              <Progress value={k.utilization[m] ?? 0} tone={i % 2 === 0 ? 'primary' : 'teal'} className="mt-1.5 h-1.5" label={`${m} utilization`} />
             </div>
           ))}
         </div>

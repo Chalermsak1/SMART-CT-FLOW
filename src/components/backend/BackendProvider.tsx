@@ -26,6 +26,7 @@ export function BackendProvider({ children }: { children: ReactNode }) {
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [unread, setUnread] = useState(0);
   const sockRef = useRef<OperationsSocket | null>(null);
+  const signedIn = useRef(false); // the socket reconnects only while a session is open
   const toastRef = useRef(toast);
   useEffect(() => {
     toastRef.current = toast;
@@ -79,11 +80,12 @@ export function BackendProvider({ children }: { children: ReactNode }) {
 
   const openSocket = useCallback(() => {
     sockRef.current?.close();
-    sockRef.current = connectOperations(() => auth.token, onWs, (s) => setSocket(s));
+    sockRef.current = connectOperations(() => signedIn.current, onWs, (s) => setSocket(s));
   }, [onWs]);
 
   const enterBackend = useCallback(
     async (u: AuthUser) => {
+      signedIn.current = true;
       setUser(u);
       setMode('backend');
       await refresh();
@@ -102,13 +104,12 @@ export function BackendProvider({ children }: { children: ReactNode }) {
       setMode('demo');
       return;
     }
-    if (auth.token) {
-      try {
-        await enterBackend(await api.me());
-        return;
-      } catch {
-        auth.set(null);
-      }
+    try {
+      // a session cookie from earlier in this browser session (e.g. a reload) signs straight back in
+      await enterBackend(await api.me());
+      return;
+    } catch {
+      auth.setCsrf(null);
     }
     setMode('login');
   }, [enterBackend]);
@@ -126,6 +127,7 @@ export function BackendProvider({ children }: { children: ReactNode }) {
   // session expiry → back to sign-in
   useEffect(() => {
     auth.onUnauthorized(() => {
+      signedIn.current = false;
       sockRef.current?.close();
       setUser(null);
       setMode('login');
@@ -156,7 +158,13 @@ export function BackendProvider({ children }: { children: ReactNode }) {
   const login = useCallback(
     async (username: string, password: string) => {
       const res = await api.login(username, password);
-      auth.set(res.access_token);
+      try {
+        await api.me(); // the browser must have kept the session cookie
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 401)
+          throw new ApiError(401, 'cookie_rejected', 'Signed in, but the browser did not keep the session cookie. Open the app over HTTPS, or for a local http demo set SMARTCT_SESSION_COOKIE_SECURE=false.');
+        throw e;
+      }
       await enterBackend(res.user);
       toastRef.current.push({ tone: 'success', title: `Signed in as ${res.user.full_name}`, message: `Role: ${res.user.role.replace(/_/g, ' ')} · live data from the Smart CT Flow server` });
     },
@@ -164,8 +172,9 @@ export function BackendProvider({ children }: { children: ReactNode }) {
   );
 
   const logout = useCallback(() => {
+    signedIn.current = false;
     sockRef.current?.close();
-    auth.set(null);
+    void api.logout().catch(() => auth.setCsrf(null));
     setUser(null);
     setSnapshot(null);
     setNotifications([]);
