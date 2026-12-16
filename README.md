@@ -1,10 +1,32 @@
-# Smart CT Flow — AI-Powered CT Queue Orchestrator
+<p align="center">
+  <img src="docs/images/banner.svg" width="100%" alt="Smart CT Flow: AI-assisted CT department orchestration. Predict room time, plan the day and route emergencies, with every schedule change approved by clinical staff. Synthetic data only; a prototype, not a medical device.">
+</p>
 
-Hackathon prototype for a two-scanner CT department (≈95 scheduled patients a day): a live
-orchestrator dashboard, a "before vs. after" digital twin, and an AI predictor, backed by a FastAPI
-operations server with a constraint-programming scheduler, human-approved emergency re-routing,
-inter-hospital transfer tracking, and Shadow Mode.
+<p align="center">
+  <a href="https://github.com/Chalermsak1/SMART-CT-FLOW/actions/workflows/ci.yml"><img alt="CI status" src="https://github.com/Chalermsak1/SMART-CT-FLOW/actions/workflows/ci.yml/badge.svg"></a>
+  <img alt="Python 3.12" src="https://img.shields.io/badge/Python-3.12-0B6BCB?logo=python&logoColor=white">
+  <img alt="FastAPI backend" src="https://img.shields.io/badge/FastAPI-backend-0B8793?logo=fastapi&logoColor=white">
+  <img alt="React 19 and TypeScript" src="https://img.shields.io/badge/React_19-TypeScript-0B6BCB?logo=react&logoColor=white">
+  <img alt="Scheduler: OR-Tools CP-SAT" src="https://img.shields.io/badge/scheduler-OR--Tools_CP--SAT-0B8793">
+  <img alt="DICOM Modality Worklist and MPPS" src="https://img.shields.io/badge/DICOM-MWL_%C2%B7_MPPS-0B6BCB">
+  <img alt="HL7 FHIR R4 mock adapter" src="https://img.shields.io/badge/HL7_FHIR_R4-mock_adapter-64748B">
+  <br>
+  <img alt="Data: synthetic only" src="https://img.shields.io/badge/data-synthetic_only-7C3AED">
+  <img alt="Schedule changes: human-approved" src="https://img.shields.io/badge/schedule_changes-human--approved-15803D">
+  <img alt="Status: prototype, not a medical device" src="https://img.shields.io/badge/status-prototype_%C2%B7_not_a_medical_device-BE123C">
+</p>
 
+<p align="center">
+  <a href="#-the-problem">The problem</a> ·
+  <a href="#-what-it-does">What it does</a> ·
+  <a href="#-see-it-in-action">Screenshots</a> ·
+  <a href="#-how-it-works">How it works</a> ·
+  <a href="#-what-the-simulation-shows">Evidence</a> ·
+  <a href="#-quick-start">Quick start</a> ·
+  <a href="docs/DEMO.md">Demo walkthrough</a>
+</p>
+
+> [!WARNING]
 > **Synthetic data only. Not a medical device.** All patients, hospitals, routes and timings are
 > synthetic and pseudonymised. Clinical priorities and every schedule change must be set or approved
 > by authorised staff. There is **no** real GPS, hospital information system (HIS), traffic feed or
@@ -12,6 +34,130 @@ inter-hospital transfer tracking, and Shadow Mode.
 > resources for demonstration. The DICOM worklist / MPPS gateway speaks standard DICOM and was tested with
 > the dcm4che, dcmtk and pynetdicom toolkits, **not with a real CT scanner**. This prototype is not
 > clinically validated.
+
+**Smart CT Flow** is a hackathon prototype for running a two-scanner CT department (about 95 scheduled
+patients a day): a live orchestrator dashboard, a "before vs. after" digital twin and an AI predictor, backed
+by a FastAPI operations server with a constraint-programming scheduler, human-approved emergency
+re-routing, inter-hospital transfer tracking and Shadow Mode.
+
+## 🩺 The problem
+
+A CT department serves two kinds of patients at once. There is the booked list: outpatients, ward and ICU
+patients. And there are the patients nobody booked: a stroke or trauma patient from the emergency
+department, an ambulance already on its way, a transfer from another hospital. Fixed 15-minute slots rarely
+match the time a patient really occupies the room; an IV line or a safety check done inside the scanner room
+leaves the scanner idle; and each emergency pushes the list back, coordinated by phone. Waits grow, the day
+runs late, and an emergency can end up waiting for a free room.
+
+## 💡 What it does
+
+| | What Smart CT Flow does | Who decides |
+|---|---|---|
+| ⏱️ **Predicts room time** | For each patient, how long they will occupy the room as a range (P50 / P80 / P90), from protocol, contrast, mobility and room; recalibrated from completed scans. | — |
+| 📅 **Plans the day** | A constraint-programming optimiser (OR-Tools CP-SAT) proposes each patient's room and order, packed from predicted times instead of fixed slots. | A chief radiographer or radiologist approves every schedule version |
+| 🚑 **Routes emergencies** | For a stroke, trauma or pre-alerted ambulance: compares rooms by predicted door-to-CT, shows who is delayed, holds the room and tracks a CT-readiness checklist (IV line, contrast screen, kidney function). | Radiologist or chief radiographer approves; an active scan is never interrupted |
+| 🏥 **Tracks transfers** | Simulated ambulance progress, arrival ETA and predicted CT-ready time; referrals as FHIR R4-shaped resources (mock adapter). | Transfer coordinators |
+| 🩻 **Connects to scanners** | A DICOM Modality Worklist and MPPS gateway lets a scanner report progress itself (tested with three DICOM toolkits, not a real scanner). | — |
+| 🔬 **Shows its evidence** | A digital twin and Shadow Mode compare it with traditional departments on the same synthetic patients, with 95% intervals. Shadow Mode never changes the live schedule. | — |
+
+## 📸 See it in action
+
+<p align="center">
+  <img src="docs/images/live-orchestrator.webp" width="100%" alt="Live Orchestrator: KPI cards for daily progress, average wait, machine utilisation and bottleneck status, then CT-1 and CT-2 cards with the current pseudonymised patient, a P50 countdown to scan complete, operational stages and the approved queue.">
+  <br><sub><b>Live Orchestrator</b>: each room's current patient with a P50 countdown, the stages of the visit, the approved queue and the day's KPIs.</sub>
+</p>
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/emergency-recommendation.webp" width="100%" alt="Register Emergency routing preview for a code stroke pre-alert: CT-1 and CT-2 compared by door-to-CT estimate and queue delay, CT-2 marked AI recommended, with the reasons and the note that human approval is required."></td>
+    <td width="50%"><img src="docs/images/emergency-approval.webp" width="100%" alt="Authorize routing dialog: routed to CT-2, predicted door-to-CT 13.8 minutes, 39 patients re-timed with their delays, CT-readiness items pending, and Approve and Commit or Reject buttons."></td>
+  </tr>
+  <tr>
+    <td><sub><b>① The AI recommends.</b> A what-if on the live queue compares door-to-CT for each room and explains its choice. Nothing is saved yet.</sub></td>
+    <td><sub><b>② A person decides.</b> The proposal lists every patient it delays and the readiness checklist. It changes nothing until a radiologist or chief radiographer approves.</sub></td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/images/emergency-board.webp" width="100%" alt="Emergency board: door-to-CT targets met, a pre-alerted code stroke with its room held, ETA countdown, and readiness items IV line and CT team briefed done before arrival.">
+  <br><sub><b>③ The room is ready when the patient is.</b> The held room counts down to the ambulance's arrival while the IV line and checks are reported done on the way.</sub>
+</p>
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/duration-prediction.webp" width="100%" alt="Room-time prediction from the server for a CTA with IV contrast: P50 11.8, P80 14.0 and P90 15.5 minutes, broken down into positioning, injector set-up, scan and turnover."></td>
+    <td width="50%"><img src="docs/images/prediction-accuracy.webp" width="100%" alt="Prediction accuracy for completed patients today: mean absolute error 1.27 minutes, P80 coverage 82 percent and P90 coverage 95 percent, both on target."></td>
+  </tr>
+  <tr>
+    <td><sub><b>Room time as a range.</b> P50 / P80 / P90 with the parts that make it up, from the server's model.</sub></td>
+    <td><sub><b>Checked every day.</b> How often real room times fell inside the predicted ranges (synthetic day).</sub></td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/images/benefit-study.webp" width="100%" alt="Measured benefit across 200 simulated days per scenario: on a normal day against a strong traditional department, emergency door-to-CT minus 1.3 minutes, average wait minus 3.1 minutes and overtime minus 36.3 minutes, each with its 95 percent interval, share of better days and single-day dots, and a table splitting the gain over a typical department into process changes and the software's part.">
+  <br><sub><b>Digital Twin: measured benefit.</b> 200 simulated days per scenario against a strong traditional department that already made every change possible without software. Synthetic data; details in <a href="docs/BENEFIT.md">docs/BENEFIT.md</a>.</sub>
+</p>
+
+<details>
+<summary><b>More screenshots</b>: transfers, process mining, sign-in and roles</summary>
+<br>
+<p align="center">
+  <img src="docs/images/transfers.webp" width="70%" alt="Inter-hospital transfers: a simulated ambulance route on a schematic map from HOSP-D to the CT hospital, with arrival ETA, predicted CT-ready time, distance and pre-registration status.">
+  <br><sub><b>Inter-hospital transfers</b>: simulated ambulance progress (no real GPS) with the predicted CT-ready time.</sub>
+</p>
+<p align="center">
+  <img src="docs/images/ai-predictor.webp" width="100%" alt="AI Predictor: process mining of five operational stages with averages, P90 and targets, the active bottleneck highlighted, and an explainable service-time predictor.">
+  <br><sub><b>AI Predictor</b>: where the time goes, stage by stage, and an explainable service-time predictor.</sub>
+</p>
+<p align="center">
+  <img src="docs/images/sign-in.webp" width="80%" alt="Sign-in dialog listing the synthetic demo accounts: radiologic technologist, radiologist, ER staff, transfer coordinator, analyst and administrator, with an option to continue with the offline demo.">
+  <br><sub><b>Sign-in</b>: one synthetic account per role; each role sees and may do only its own part.</sub>
+</p>
+</details>
+
+## 🔄 How it works
+
+```mermaid
+flowchart LR
+    A["🗂️ Orders, referrals<br/>and pre-alerts"] --> B["⏱️ Predict room time<br/>P50 · P80 · P90"]
+    B --> C["📅 Optimiser proposes<br/>a schedule version"]
+    C --> D{"✅ Authorised staff<br/>approve?"}
+    D -- "approve" --> E["🏥 Live queue<br/>and CT rooms"]
+    D -- "reject" --> C
+    E --> F["🩻 Room progress<br/>scanner (DICOM MPPS) or simulation"]
+    F --> G["📈 Learn from completed scans<br/>recalibrate the ranges"]
+    G --> B
+    classDef step fill:#E8F2FC,stroke:#0B6BCB,color:#06223F
+    classDef human fill:#DCFCE7,stroke:#15803D,color:#052E16
+    class A,B,C,E,F,G step
+    class D human
+```
+
+Every schedule is an immutable, audited version: a change is proposed, approved by someone with the right
+role, and can be rolled back. **Shadow Mode** runs the optimiser beside the live schedule and only reports what
+it would have done.
+
+### 🚨 The emergency path
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant ER as 🚑 ER staff / ambulance
+    participant S as Smart CT Flow
+    participant R as 🩺 Radiologist or chief radiographer
+    participant CT as 🩻 CT team and room
+    ER->>S: Register the emergency or pre-alert (type, ETA, readiness known)
+    S->>S: What-if on the live queue for each room (CP-SAT)
+    S-->>R: Recommended room, predicted door-to-CT, who is delayed
+    R->>S: Approve (or reject)
+    S->>CT: New schedule version · room held · team briefed
+    ER->>S: Readiness reported on the way (IV line, contrast screen)
+    Note over S,CT: The patient in the room always finishes first: no scan is interrupted
+    ER->>CT: Patient arrives and is scanned in the held room
+```
+
+### 🏗️ Architecture
 
 ```
  Browser (React + TS + Vite)                     FastAPI backend (Python 3.12)
@@ -27,7 +173,43 @@ inter-hospital transfer tracking, and Shadow Mode.
                                                         PostgreSQL / SQLite    Redis (optional fan-out)
 ```
 
-## Quick start
+## 📊 What the simulation shows
+
+> [!NOTE]
+> Simulation on synthetic data: a model of a department, not a measurement in a hospital. Method, intervals
+> and caveats: [docs/BENEFIT.md](docs/BENEFIT.md).
+
+A normal day (95 patients, 4 emergencies), 200 simulated days, compared with a **strong traditional
+department**: one that already places IV lines in a prep bay, sends pre-alerted emergencies straight to CT and
+registers transfers from the referral call, all without software.
+
+| Mean per day | Strong traditional | Smart CT Flow | Difference (95% CI) |
+|---|---:|---:|---:|
+| Average wait | 11.3 min | **8.1 min** | −3.1 (−3.6 to −2.7) |
+| Long waits (P90) | 27.8 min | **19.4 min** | −8.4 (−9.6 to −7.2) |
+| Overtime after 20:00 | 36.3 min | **0.0 min** | −36.3 (−44.2 to −29.2) |
+| Emergency door-to-CT | 11.7 min | **10.5 min** | −1.3 (−1.6 to −1.0) |
+| Transfer arrival-to-CT | 24.9 min | **22.8 min** | −2.1 (−2.9 to −1.3) |
+
+- **Most of the gain over a typical department comes from process changes, not the software**: of the
+  16.5 minutes faster emergency door-to-CT, 15.3 come from the prep bay, pre-alert and team briefing alone.
+- **Where it does not help:** on high-volume days (120 patients) the average wait is **16 min longer** than in
+  the strong department, and if real room times run 20% longer than predicted it is 8.9 min longer.
+- **The ranges need local data:** in the study the P80 / P90 ranges held for 69% / 84% of patients (targets
+  80% / 90%); live recalibration on synthetic days reaches 76–80% / 90–95%. A hospital must calibrate them on
+  its own room times.
+
+## 📚 Documentation
+
+| Document | What it covers |
+|---|---|
+| [docs/DEMO.md](docs/DEMO.md) | Step-by-step demo walkthroughs, role by role |
+| [docs/BENEFIT.md](docs/BENEFIT.md) | The measured benefit, with its uncertainty and where it does not help |
+| [docs/HOSPITAL_FIT.md](docs/HOSPITAL_FIT.md) | Fitting it to a hospital: hours, rooms, adding a CT room, pre-alerts and readiness, importing room times |
+| [docs/DICOM.md](docs/DICOM.md) | CT scanner integration: Modality Worklist and MPPS |
+| [docs/DATA_SOURCES.md](docs/DATA_SOURCES.md) | Open data used for realism and interoperability checks |
+
+## 🚀 Quick start
 
 ### Docker (PostgreSQL + Redis + API + UI)
 
@@ -72,7 +254,7 @@ switches to the **offline demo**: the original in-browser discrete-event simulat
 tabs. The header shows *Offline demo*; when a server becomes reachable it offers *Server available ·
 connect* (it never switches by itself).
 
-## Demo accounts (synthetic)
+## 👥 Demo accounts (synthetic)
 
 All accounts share `SMARTCT_DEMO_PASSWORD` (default `SmartCT-demo-2026`; change it for any shared
 deployment).
@@ -87,7 +269,7 @@ deployment).
 | `analyst` | analyst | pseudonymised analytics, Shadow Mode, model training (no clinical fields) |
 | `admin` | administrator | everything incl. users and audit |
 
-## What the UI does with the server
+## 🖥️ What the UI does with the server
 
 | UI | Backend |
 |---|---|
@@ -114,7 +296,7 @@ deployment).
 Buttons a role may not use are disabled with an explanation; the server enforces the same RBAC
 (403) and audits denials.
 
-## Backend features
+## ⚙️ Backend features
 
 - **Queue engine (phase 1).** OPD / IPD / ICU / ER / transfer patients; CT-1 fast-track (64-slice) and
   CT-2 complex lane; external prep tasks (check-in, screening, eGFR, gown, IV in 3 prep bays) never
@@ -174,7 +356,7 @@ Buttons a role may not use are disabled with an explanation; the server enforces
   (PostgreSQL; SQLite fallback), Redis pub/sub fan-out when configured (with per-process client presence,
   so the engine process keeps pushing snapshots and delivering notifications to clients of other processes).
 
-## Scenarios
+## 🎬 Scenarios
 
 `POST /api/v1/simulation/reset {"scenario": …}` (or the scenario picker in the Live toolbar) loads:
 
@@ -218,7 +400,7 @@ python scripts/dicom_interop_check.py --api …      # dcm4che + dcmtk against t
 `run_scenarios.py` simulates the human approver (`--approve-after N` minutes, `-1` = never) and says so in
 the audit comment.
 
-## Tests
+## ✅ Tests
 
 ```bash
 cd backend && SMARTCT_ENVIRONMENT=test .venv/bin/python -m pytest -q
@@ -254,7 +436,7 @@ Browser end-to-end checks (headless Chromium through `playwright-core`; install 
 CI: [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the backend tests (with a Redis service),
 frontend lint / type check / unit tests / build, and the three browser suites against a live backend.
 
-## Configuration
+## 🔧 Configuration
 
 See [`backend/.env.example`](backend/.env.example). Key variables: `SMARTCT_DATABASE_URL`,
 `SMARTCT_REDIS_URL`, `SMARTCT_JWT_SECRET`, `SMARTCT_DEMO_PASSWORD`, `SMARTCT_CORS_ORIGINS` (also the UI origins
@@ -266,7 +448,7 @@ environment), `SMARTCT_DICOM_ENABLED` / `_PORT` / `_AE_TITLE` / `_ALLOWED_AETS` 
 `builtin` restores the original hand-set generator exactly), and for Docker builds `SMARTCT_ML_EXTRAS=true`
 (LightGBM + CatBoost).
 
-## Known limitations
+## ⚠️ Known limitations
 
 - Synthetic data and a simulated clock throughout; models are trained and evaluated on synthetic data
   only. Emergency timing, mix and ages follow US emergency-department statistics (NHAMCS) and transfer
@@ -331,3 +513,7 @@ environment), `SMARTCT_DICOM_ENABLED` / `_PORT` / `_AE_TITLE` / `_ALLOWED_AETS` 
   for 4.5:1 text contrast (`--color-subtle`, `--color-muted`, `--color-primary`, `--color-success`,
   `--color-warning`, `--color-teal` in `src/index.css`). Automated rules cover only part of WCAG; screen
   reader (VoiceOver/NVDA) and keyboard-only passes are manual and listed in `docs/DEMO.md`.
+
+---
+
+<p align="center"><sub>🏥 <b>Smart CT Flow</b> · hackathon prototype · all patients, hospitals, routes and timings are synthetic and pseudonymised · clinical priorities and every schedule change are set or approved by authorised staff · not a clinically validated medical device</sub></p>

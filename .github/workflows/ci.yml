@@ -75,7 +75,8 @@ jobs:
       - name: start the UI (production build) against the API, and a second one with no API (offline demo)
         run: |
           SMARTCT_API_URL=http://localhost:8000 nohup npx vite preview --port 4173 --strictPort > $RUNNER_TEMP/ui.log 2>&1 &
-          SMARTCT_API_URL=http://localhost:9 nohup npx vite preview --port 4174 --strictPort > $RUNNER_TEMP/ui-demo.log 2>&1 &
+          # a second Vite server in the same project needs --bypass-lock (Vite refuses it otherwise)
+          SMARTCT_API_URL=http://localhost:9 nohup npx vite preview --port 4174 --strictPort --bypass-lock > $RUNNER_TEMP/ui-demo.log 2>&1 &
           for i in $(seq 1 60); do curl -fsS http://localhost:4173/health && curl -fsS -o /dev/null http://localhost:4174/ && exit 0; sleep 1; done; exit 1
       - run: npm run e2e:backend
         env: { E2E_BASE: "http://localhost:4173/" }
