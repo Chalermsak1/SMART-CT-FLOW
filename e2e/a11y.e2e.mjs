@@ -67,6 +67,12 @@ await step(page, 'server-views', async () => {
   await live.getByRole('button', { name: 'Report downtime for CT-1' }).click();
   await page.waitForTimeout(500);
   await audit('server · version history + downtime form open');
+  await live.getByRole('button', { name: 'Inject Emergency' }).click();
+  const em = page.getByRole('dialog').filter({ hasText: 'Register Emergency' });
+  await em.getByRole('radio', { name: /Pre-alert \(on the way\)/ }).click();
+  await em.getByText('AI recommended').waitFor({ timeout: 30000 });
+  await audit('server · emergency pre-alert dialog', '[role="dialog"]');
+  await em.getByRole('button', { name: 'Cancel' }).click();
   await page.click('#tab-twin');
   await page.locator('#panel-twin').getByText('Shadow Mode').first().waitFor({ timeout: 20000 });
   await page.waitForTimeout(800);

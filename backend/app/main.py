@@ -17,7 +17,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.api.fhir.router import router as fhir_router
 from app.api.v1 import ai, analytics, audit, auth, emergencies, machines, notifications, patients, scheduler, shadow
 from app.api.v1 import dicom as dicom_api
-from app.api.v1 import simulation, transfers
+from app.api.v1 import department, simulation, transfers
 from app.integrations.dicom import server as dicom
 from app.core.config import get_settings
 from app.core.errors import DomainError
@@ -180,7 +180,7 @@ async def value_error(_: Request, exc: ValueError) -> JSONResponse:
 
 for r in (auth.router, patients.router, machines.router, scheduler.router, emergencies.router, transfers.router,
           ai.router, notifications.router, analytics.router, shadow.router, simulation.router, audit.router,
-          dicom_api.router):
+          dicom_api.router, department.router):
     app.include_router(r, prefix=API)
 app.include_router(fhir_router)
 app.include_router(ws_router)

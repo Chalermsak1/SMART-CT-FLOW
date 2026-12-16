@@ -1,19 +1,30 @@
-import { Activity, Brain, CircleAlert, Clock, Loader, ShieldAlert, ShieldCheck, Siren, Sparkles, Users, Wind } from 'lucide-react';
+import { Activity, Ambulance, Brain, CircleAlert, Clock, DoorOpen, Hospital, Loader, ShieldAlert, ShieldCheck, Siren, Sparkles, Users, Wind } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { ApiError, api, newIdempotencyKey } from '../../api/client';
-import type { ApiEmergencyType, ApiMachineId, EmergencyCaseResponse, WhatIfResponse } from '../../api/types';
+import type { ApiEmergencyType, ApiMachineId, EmergencyArrival, EmergencyCaseResponse, WhatIfResponse } from '../../api/types';
 import { useBackend } from '../../hooks/useBackend';
 import { useToast } from '../../hooks/useToast';
 import { EMERGENCY_LABEL } from '../../lib/backendView';
 import { clock, cn, fixed } from '../../lib/format';
 import { Badge, Button, Modal, Segmented } from '../layout/primitives';
+import { ReadinessList } from './EmergencyBoard';
 
-const TYPES: { value: ApiEmergencyType; icon: typeof Brain; hint: string }[] = [
-  { value: 'stroke', icon: Brain, hint: 'Stroke CT (NCCT + CTA), eGFR waived' },
-  { value: 'trauma', icon: CircleAlert, hint: 'Whole-body trauma pan-scan with contrast' },
-  { value: 'pulmonary_embolism', icon: Wind, hint: 'CT pulmonary angiography' },
-  { value: 'acute_abdomen', icon: Activity, hint: 'Abdomen / pelvis with contrast' },
+// awaitEgfr mirrors the server's demonstration protocol settings (each department sets its own).
+const TYPES: { value: ApiEmergencyType; icon: typeof Brain; hint: string; awaitEgfr: boolean }[] = [
+  { value: 'stroke', icon: Brain, hint: 'Stroke CT (NCCT + CTA), eGFR not awaited', awaitEgfr: false },
+  { value: 'trauma', icon: CircleAlert, hint: 'Whole-body trauma pan-scan with contrast', awaitEgfr: false },
+  { value: 'pulmonary_embolism', icon: Wind, hint: 'CT pulmonary angiography', awaitEgfr: true },
+  { value: 'acute_abdomen', icon: Activity, hint: 'Abdomen / pelvis with contrast', awaitEgfr: true },
 ];
+
+type Mode = 'door' | 'prealert';
+type Ready = Required<Pick<EmergencyArrival, 'iv_in_situ' | 'contrast_screened' | 'egfr_available'>>;
+// At the door the ED has usually done these; an announced patient is planned as not yet ready until someone reports otherwise.
+const READY_DEFAULT: Record<Mode, Ready> = {
+  door: { iv_in_situ: true, contrast_screened: true, egfr_available: true },
+  prealert: { iv_in_situ: false, contrast_screened: false, egfr_available: false },
+};
+const ETAS = [5, 10, 15, 20, 30, 45];
 
 const errText = (e: unknown) => {
   if (e instanceof ApiError) {
@@ -28,9 +39,13 @@ export function BackendEmergencyModal({ open, onClose }: { open: boolean; onClos
   const be = useBackend();
   const toast = useToast();
   const [type, setType] = useState<ApiEmergencyType>('stroke');
+  const [mode, setModeRaw] = useState<Mode>('door');
+  const [eta, setEta] = useState(15);
+  const [source, setSource] = useState<'ems' | 'referral'>('ems');
+  const [ready, setReady] = useState<Ready>(READY_DEFAULT.door);
   const [manual, setManual] = useState<ApiMachineId | null>(null);
-  const [previewFor, setPreview] = useState<{ type: ApiEmergencyType; data: WhatIfResponse } | null>(null);
-  const [previewErr, setPreviewErr] = useState<{ type: ApiEmergencyType; msg: string } | null>(null);
+  const [previewFor, setPreview] = useState<{ key: string; data: WhatIfResponse } | null>(null);
+  const [previewErr, setPreviewErr] = useState<{ key: string; msg: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [proposal, setProposal] = useState<EmergencyCaseResponse | null>(null);
@@ -40,24 +55,39 @@ export function BackendEmergencyModal({ open, onClose }: { open: boolean; onClos
   const canApprove = be.can('scheduler:approve');
   const activeVersion = be.snapshot?.schedule.active_version ?? 0;
 
-  const preview = previewFor?.type === type ? previewFor.data : null;
-  const loading = open && !proposal && canCreate && !preview && previewErr?.type !== type;
+  const arrival: EmergencyArrival = mode === 'prealert' ? { eta_min: eta, source, ...ready } : { ...ready };
+  const key = JSON.stringify([type, arrival]);
+  const preview = previewFor?.key === key ? previewFor.data : null;
+  const loading = open && !proposal && canCreate && !preview && previewErr?.key !== key;
+  const typeInfo = TYPES.find((x) => x.value === type);
   useEffect(() => {
     if (!open || proposal || !canCreate) return;
     let cancelled = false;
-    api.emergencyWhatIf(type).then(
-      (p) => !cancelled && setPreview({ type, data: p }),
-      (e) => !cancelled && setPreviewErr({ type, msg: errText(e) }),
-    );
+    const [t, a] = JSON.parse(key) as [ApiEmergencyType, EmergencyArrival];
+    const timer = window.setTimeout(() => {
+      api.emergencyWhatIf(t, a).then(
+        (p) => !cancelled && setPreview({ key, data: p }),
+        (e) => !cancelled && setPreviewErr({ key, msg: errText(e) }),
+      );
+    }, 250);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
-  }, [open, type, proposal, canCreate]);
+  }, [open, key, proposal, canCreate]);
+
+  const setMode = (m: Mode) => {
+    setModeRaw(m);
+    setReady(READY_DEFAULT[m]);
+    setManual(null);
+  };
 
   if (!open) return null;
 
   const close = () => {
     setManual(null);
+    setModeRaw('door');
+    setReady(READY_DEFAULT.door);
     setPreview(null);
     setPreviewErr(null);
     setProposal(null);
@@ -76,7 +106,7 @@ export function BackendEmergencyModal({ open, onClose }: { open: boolean; onClos
     setErr(null);
     try {
       const forced = manual && manual !== preview?.recommended_machine ? manual : null;
-      const res = await api.createEmergency(type, forced, createKey.current);
+      const res = await api.createEmergency(type, forced, createKey.current, arrival);
       setProposal(res);
       await be.refresh();
     } catch (e) {
@@ -92,10 +122,11 @@ export function BackendEmergencyModal({ open, onClose }: { open: boolean; onClos
     setErr(null);
     try {
       const res = await api.approveEmergency(proposal.id, activeVersion, approveKey.current, 'Approved from Live Orchestrator');
+      const room = res.machine_id ?? res.recommended_machine;
       toast.push({
         tone: 'critical',
-        title: `${res.code} ${EMERGENCY_LABEL[type]} routed to ${res.machine_id ?? res.recommended_machine}`,
-        message: `Schedule committed by ${be.user?.full_name} · predicted door-to-CT ${fixed(res.predicted_door_to_ct)} min · active scans were not interrupted.`,
+        title: res.arrived == null ? `${res.code} ${EMERGENCY_LABEL[type]}: ${room} held for arrival ~${clock(res.door)}` : `${res.code} ${EMERGENCY_LABEL[type]} routed to ${room}`,
+        message: `Schedule committed by ${be.user?.full_name} · predicted door-to-CT ${fixed(res.predicted_door_to_ct)} min · the CT team was briefed · active scans were not interrupted.`,
       });
       close();
       void be.refresh();
@@ -136,7 +167,7 @@ export function BackendEmergencyModal({ open, onClose }: { open: boolean; onClos
             <Siren className="h-5 w-5" aria-hidden />
           </span>
           <div>
-            <div className="text-[17px] font-semibold tracking-[-0.01em] text-ink">{proposal ? `${proposal.code} — authorize routing` : 'Register Emergency — routing preview'}</div>
+            <div className="text-[17px] font-semibold tracking-[-0.01em] text-ink">{proposal ? `${proposal.code} — authorize routing${proposal.arrived == null ? ` · arriving ~${clock(proposal.door)}` : ''}` : 'Register Emergency — routing preview'}</div>
             <div className="num text-[12.5px] text-muted">
               Simulated time {clock(t)} · {proposal ? `proposal v${proposal.proposed_plan?.version} on active v${activeVersion}` : 'CP-SAT what-if on the live queue — nothing is saved yet'}
             </div>
@@ -175,7 +206,7 @@ export function BackendEmergencyModal({ open, onClose }: { open: boolean; onClos
             <ShieldAlert className="h-4 w-4" aria-hidden /> Your role ({be.user?.role.replace(/_/g, ' ')}) cannot register emergencies.
           </p>
         )}
-        {(err ?? (previewErr?.type === type ? previewErr.msg : null)) && (
+        {(err ?? (previewErr?.key === key ? previewErr.msg : null)) && (
           <p role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-[12.5px] font-medium text-red-800">
             {err ?? previewErr?.msg}
           </p>
@@ -185,8 +216,59 @@ export function BackendEmergencyModal({ open, onClose }: { open: boolean; onClos
           <>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <Segmented label="Emergency type" value={type} onChange={(v) => (setType(v), setManual(null))} options={TYPES.map((x) => ({ value: x.value, label: EMERGENCY_LABEL[x.value], icon: x.icon }))} />
-              <span className="text-[12.5px] text-muted">{TYPES.find((x) => x.value === type)?.hint}</span>
+              <span className="text-[12.5px] text-muted">{typeInfo?.hint}</span>
             </div>
+            <fieldset className="rounded-2xl bg-canvas p-3.5">
+              <legend className="sr-only">Arrival and CT readiness</legend>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <Segmented
+                  size="sm"
+                  label="Arrival"
+                  value={mode}
+                  onChange={setMode}
+                  options={[
+                    { value: 'door', label: 'At the ED door now', icon: DoorOpen },
+                    { value: 'prealert', label: 'Pre-alert (on the way)', icon: Ambulance },
+                  ]}
+                />
+                {mode === 'prealert' && (
+                  <>
+                    <Segmented size="sm" label="Expected arrival in minutes" value={eta} onChange={(v) => (setEta(v), setManual(null))} options={ETAS.map((m) => ({ value: m, label: `${m} min` }))} />
+                    <Segmented
+                      size="sm"
+                      label="Pre-alert from"
+                      value={source}
+                      onChange={setSource}
+                      options={[
+                        { value: 'ems', label: 'Ambulance (1669)', icon: Ambulance },
+                        { value: 'referral', label: 'Referring hospital', icon: Hospital },
+                      ]}
+                    />
+                  </>
+                )}
+              </div>
+              <div className="mt-3 flex flex-wrap gap-x-5 gap-y-2 text-[12.5px] text-ink-2">
+                <span className="font-semibold text-ink">CT readiness known now:</span>
+                {(
+                  [
+                    ['iv_in_situ', 'IV line in place'],
+                    ['contrast_screened', 'Contrast safety screen done'],
+                    ['egfr_available', 'Kidney function (eGFR) result available'],
+                  ] as const
+                ).map(([k, label]) => (
+                  <label key={k} className="inline-flex items-center gap-1.5">
+                    <input type="checkbox" className="h-4 w-4 accent-primary" checked={ready[k]} onChange={(e) => (setReady((r) => ({ ...r, [k]: e.target.checked })), setManual(null))} />
+                    {label}
+                  </label>
+                ))}
+              </div>
+              {!ready.egfr_available && !typeInfo?.awaitEgfr && <p className="mt-1.5 text-[11.5px] text-muted">This pathway does not wait for an eGFR result (department protocol setting).</p>}
+              {mode === 'prealert' && (
+                <p className="mt-1.5 text-[11.5px] text-muted">
+                  The room is held for the expected arrival once a radiologist or chief radiographer approves; staff are called in while the patient is on the way. Items not ticked are planned as ED work after arrival and can be reported done as soon as the crew or the referring hospital confirms them.
+                </p>
+              )}
+            </fieldset>
             {loading ? (
               <div className="flex items-center justify-center gap-2 rounded-2xl bg-canvas py-12 text-[13px] text-muted">
                 <Loader className="h-4 w-4 animate-spin" aria-hidden /> Solving routing options on the live queue…
@@ -308,6 +390,12 @@ export function BackendEmergencyModal({ open, onClose }: { open: boolean; onClos
                 </ul>
               )}
             </div>
+            {proposal.readiness && (
+              <div className="rounded-2xl bg-canvas p-4">
+                <div className="text-[13px] font-semibold text-ink">CT readiness</div>
+                <ReadinessList items={proposal.readiness} className="mt-2" />
+              </div>
+            )}
             {!canApprove && (
               <p className="flex items-center gap-2 rounded-xl bg-amber-50 px-3 py-2 text-[12.5px] font-medium text-amber-800">
                 <ShieldAlert className="h-4 w-4" aria-hidden /> Proposal saved and awaiting authorization by a radiologist or chief radiographer. It is listed under Pending approvals.

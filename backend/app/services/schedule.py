@@ -296,11 +296,20 @@ def approve(db: Session, *, plan_id: int, user: User, expected_version: int | No
             a = next((x for x in plan.assignments if x.exam_id == case.exam_id), None)
             if ex is not None and a is not None and ex.status == "pending_approval":
                 spec_m = db.get(CTMachine, a.machine_id)
-                ex.status = "arrived"
                 task = next((t for t in ex.prep_tasks if t.kind == "ed_transport"), None)
                 if task is not None:
                     task.est_min = spec_m.transport_from_ed_min if spec_m else task.est_min
-                    task.status, task.started_at = "in_progress", max(now.utc, case.door_at)
+                if ex.arrived_at is None:
+                    ex.status = "scheduled"  # pre-alert approved before arrival: the room is held for the patient
+                else:
+                    ex.status = "arrived"
+                    readiness_left = any(t.required and t.kind != "ed_transport" and t.status in ("pending", "in_progress")
+                                         for t in ex.prep_tasks)
+                    if task is not None and not readiness_left:  # otherwise transport follows the readiness work
+                        task.status, task.started_at = "in_progress", max(now.utc, case.door_at)
+                from app.services.emergency import brief_team
+
+                brief_team(db, case, a.machine_id, now)
     if plan.kind == "transfer":
         for tr in db.scalars(select(TransferCase).where(TransferCase.exam_id.in_([a.exam_id for a in plan.assignments]))).all():
             if tr.status not in ("scanned", "cancelled"):

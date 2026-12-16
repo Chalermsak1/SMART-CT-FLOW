@@ -1,7 +1,7 @@
 """Reference data + synthetic-day seeding for configurable scenarios.
 
 Scenarios: normal, high_volume, uneven, emergency_case1, emergency_case2, multi_emergency,
-delayed_transfer, machine_downtime, shadow. All patients, hospitals and events are synthetic.
+delayed_transfer, machine_downtime, prealert, shadow. All patients, hospitals and events are synthetic.
 """
 
 from __future__ import annotations
@@ -60,6 +60,10 @@ SCENARIOS: dict[str, dict] = {
          "args": {"machine_id": "CT-1", "status": "down", "reason": "Tube cooling fault (simulated)", "minutes": 40}},
         {"offset": 42, "action": "machine_status", "args": {"machine_id": "CT-1", "status": "available"}}],
         "description": "CT-1 down for ~40 minutes; downtime re-optimisation proposed for approval"},
+    "prealert": {"n": 95, "live": [
+        {"offset": 0.5, "action": "emergency",
+         "args": {"type": "stroke", "eta_min": 15.0, "source": "ems", "iv_in_situ": False, "egfr_available": False}}],
+        "description": "Ambulance pre-alert: suspected stroke announced 15 min before arrival, IV line still needed"},
     "shadow": {"n": 95, "description": "Normal day for Shadow Mode comparisons"},
 }
 HISTORY_EMERGENCIES = [(9 * 60 + 42, "trauma"), (11 * 60 + 18, "stroke")]

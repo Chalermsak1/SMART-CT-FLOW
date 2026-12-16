@@ -148,17 +148,16 @@ def snapshot(db: Session, now: SimNow, *, events_limit: int = 40, project: bool 
     if not clinical:
         for tr in transfers:
             tr["clinical_summary"] = None
+    from app.services import department as D
+    from app.services.emergency import emergency_brief
+
+    target = D.get(db).door_to_ct_target_min
     ems = []
     for c in db.scalars(select(EmergencyCase).order_by(EmergencyCase.door_at)).all():
         e = by_id.get(c.exam_id)
         if e is None:
             continue
-        ems.append({"id": c.id, "code": c.code, "type": c.emergency_type, "status": c.status, "door": m(c.door_at),
-                    "case_type": c.case_type, "recommended_machine": c.recommended_machine_id,
-                    "machine_id": e.assigned_machine_id, "proposed_plan_id": c.proposed_plan_id,
-                    "approved_plan_id": c.approved_plan_id, "predicted_door_to_ct": c.predicted_door_to_ct,
-                    "actual_door_to_ct": c.actual_door_to_ct, "exam_id": e.id, "pseudo_id": e.patient.pseudo_id,
-                    "protocol": e.protocol_code, "exam_status": e.status})
+        ems.append(emergency_brief(c, e, now, target))
     head = get_head(db, now.day)
     pending = db.scalars(select(SchedulePlan).where(SchedulePlan.service_day == now.day,
                                                     SchedulePlan.status == "proposed").order_by(SchedulePlan.id)).all()

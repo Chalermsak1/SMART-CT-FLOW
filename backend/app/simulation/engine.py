@@ -31,9 +31,9 @@ from app.core import catalog as C
 from app.core.config import get_settings
 from app.core.timeutil import clock, utcnow
 from app.models import (
-    CTMachine, ExaminationOrder, QueueEntry, ScanSession, SimState, SimTruth, TransferCase,
+    CTMachine, EmergencyCase, ExaminationOrder, QueueEntry, ScanSession, SimState, SimTruth, TransferCase,
 )
-from app.scheduler.state import machine_specs
+from app.scheduler.state import ed_readiness_min, machine_specs
 from app.services import transfers as T
 from app.services.clock import SimNow
 from app.services.events import emit, log_event
@@ -143,6 +143,20 @@ class Engine:
             arr = now.minutes(ex.expected_arrival_at) + (tr_row.arrival_lateness_min if tr_row else 0.0)
             if arr <= t1:
                 ex.status, ex.arrived_at = "arrived", now.at(max(arr, t0 - 0.25))
+        prealerted = [ex for ex in exams if ex.is_emergency and ex.arrived_at is None and ex.expected_arrival_at is not None
+                      and ex.status in ("pending_approval", "scheduled")]
+        if prealerted:
+            from app.services.emergency import mark_arrived
+
+            cases = {c.exam_id: c for c in db.scalars(select(EmergencyCase).where(
+                EmergencyCase.exam_id.in_([ex.id for ex in prealerted]))).all()}
+            for ex in prealerted:
+                tr_row, case = ctx.truth.get(ex.id), cases.get(ex.id)
+                if case is None or case.status not in ("received", "proposed", "approved", "rejected"):
+                    continue
+                arr = now.minutes(ex.expected_arrival_at) + (tr_row.arrival_lateness_min if tr_row else 0.0)
+                if arr <= t1:
+                    mark_arrived(db, case, now=now, at=max(arr, t0 - 0.25), user=None)
         # 3. preparation (3 prep bays) ------------------------------------------------------------
         self._prep(db, ctx, exams, now, t0, t1)
         # 4. machines -----------------------------------------------------------------------------
@@ -161,15 +175,21 @@ class Engine:
                 if task.uses_bay and task.status == "in_progress" and task.bay:
                     end = now.minutes(task.started_at) + _task_truth(task, ctx.truth.get(ex.id)) + C.BAY_OVERHEAD_MIN
                     bays[task.bay] = max(bays[task.bay], end)
-        active = [e for e in exams if e.status in ("arrived", "preparing")]
+        # An emergency awaiting approval of its routing is already being made CT-ready in the ED (IV line, screen,
+        # kidney function); only the transport to the room waits for the approval.
+        active = [e for e in exams if e.status in ("arrived", "preparing")
+                  or (e.is_emergency and e.status == "pending_approval" and e.arrived_at is not None)]
         active.sort(key=lambda e: (e.priority, e.arrived_at))
         for ex in active:
             truth = ctx.truth.get(ex.id)
+            awaiting = ex.status == "pending_approval"
             done_times = [now.minutes(t.completed_at) for t in ex.prep_tasks if t.status == "done" and t.completed_at]
             cursor = max(done_times + [now.minutes(ex.arrived_at) or t0])
             for task in ex.prep_tasks:
                 if task.status in ("done", "waived"):
                     continue
+                if awaiting and task.kind == "ed_transport":
+                    break
                 dur = _task_truth(task, truth)
                 if task.status == "pending":
                     start = cursor
@@ -182,7 +202,7 @@ class Engine:
                     if start > t1:
                         break
                     task.status, task.started_at = "in_progress", now.at(start)
-                    if ex.status == "arrived":
+                    if ex.status == "arrived" and task.kind != "ed_transport":
                         ex.status = "preparing"
                     if task.uses_bay:
                         bays[task.bay] = start + dur + C.BAY_OVERHEAD_MIN
@@ -192,7 +212,7 @@ class Engine:
                 task.status, task.completed_at, task.actual_min = "done", now.at(end), round(dur, 3)
                 ex.active_prep_min = round((ex.active_prep_min or 0.0) + dur, 3)
                 cursor = end
-            if all(t.status in ("done", "waived") or not t.required for t in ex.prep_tasks):
+            if not awaiting and all(t.status in ("done", "waived") or not t.required for t in ex.prep_tasks):
                 ready = max([now.minutes(t.completed_at) for t in ex.prep_tasks if t.completed_at] +
                             [now.minutes(ex.arrived_at) or t0])
                 ex.status, ex.ready_at = "ready", now.at(ready)
@@ -310,10 +330,15 @@ class Engine:
 
     @staticmethod
     def _predicted_ready(ex: ExaminationOrder, now: SimNow, t1: float) -> float:
+        """When an approved emergency is expected at its room: in transit, or after its arrival (announced for a
+        pre-alert), the ED readiness work still to do and the transport."""
         task = next((t for t in ex.prep_tasks if t.kind == "ed_transport"), None)
         if task is not None and task.started_at is not None:
             return now.minutes(task.started_at) + task.est_min
-        return t1 + 5.0
+        base = ex.arrived_at or ex.expected_arrival_at
+        if task is None or base is None:
+            return t1 + 5.0
+        return max(now.minute, now.minutes(base)) + ed_readiness_min(ex, now) + task.est_min
 
     @staticmethod
     def _pick(mine: list[QueueEntry], by_id: dict, now: SimNow, tau: float, t1: float):  # noqa: ANN205
@@ -395,7 +420,10 @@ class Engine:
 
         action, args = item["action"], item.get("args", {})
         if action == "emergency":
-            case, plan = E.create_emergency(db, user=user("er.staff"), emergency_type=args.get("type", "stroke"), now=now)
+            extra = {k: args[k] for k in ("eta_min", "source", "iv_in_situ", "contrast_screened", "egfr_available")
+                     if k in args}
+            case, plan = E.create_emergency(db, user=user("er.staff"), emergency_type=args.get("type", "stroke"), now=now,
+                                            **extra)
             if item.get("auto_approve"):
                 S.approve(db, plan_id=plan.id, user=user("radtech"), expected_version=None, now=now,
                           comment="Synthetic history: approved by on-duty radiologic technologist (seeded scenario)")

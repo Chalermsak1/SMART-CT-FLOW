@@ -14,7 +14,7 @@ from app.core import catalog as C
 from app.models import (
     CTMachine, EmergencyCase, ExaminationOrder, PerformedProcedureStep, QueueEntry, ScanSession, TransferCase,
 )
-from app.scheduler.emergency import STAFF_CALL_IN_MIN
+from app.scheduler.emergency import emergency_ready_at
 from app.scheduler.types import Job, JobDuration, MachineState
 from app.services.clock import SimNow
 from app.services.predictions import emergency_types, predict_exam
@@ -87,6 +87,19 @@ def predicted_release(exam: ExaminationOrder, now: SimNow, transfer: TransferCas
         return t + 60.0
     arrival = now.minutes(exam.expected_arrival_at) if exam.expected_arrival_at else t
     return max(t, arrival + remaining)
+
+
+def ed_readiness_min(exam: ExaminationOrder, now: SimNow) -> float:
+    """Minutes of CT-readiness work an emergency still needs in the ED before transport (done one after another)."""
+    left = 0.0
+    for task in exam.prep_tasks:
+        if not task.required or task.kind == "ed_transport" or task.status not in ("pending", "in_progress"):
+            continue
+        if task.status == "in_progress" and task.started_at is not None:
+            left += max(0.5, task.est_min - (now.minute - now.minutes(task.started_at)))
+        else:
+            left += task.est_min
+    return left
 
 
 def build_state(db: Session, now: SimNow, *, include_exam_ids: set[int] | None = None,
@@ -186,13 +199,12 @@ def build_state(db: Session, now: SimNow, *, include_exam_ids: set[int] | None =
             case = em_cases.get(e.id)
             door = now.minutes(case.door_at) if case else t
             job.door_at = door
-            start_from = max(t, door)
             if e.status == "ready":
                 job.release_by_machine = {m: t for m in durs}
             else:
+                job.ed_prep_min = ed_readiness_min(e, now)
                 job.release_by_machine = {
-                    m: start_from + specs[m].transport_from_ed_min + (0.0 if specs[m].staff_ready else STAFF_CALL_IN_MIN)
-                    for m in durs}
+                    m: emergency_ready_at(now=t, door=door, ed_prep_min=job.ed_prep_min, spec=specs[m]) for m in durs}
             job.release = min(job.release_by_machine.values())
             job.prior_machine = job.prior_start = None
         jobs.append(job)

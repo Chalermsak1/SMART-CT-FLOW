@@ -85,7 +85,20 @@ await step(page, 'radiologist-approves-and-sets-priority', async () => {
   await row.getByRole('button', { name: 'Review' }).click();
   await row.getByText(/later \(avg/).waitFor({ timeout: 8000 });
   await row.getByRole('button', { name: 'Approve' }).click();
-  await toast(/Schedule v\d+ approved/).waitFor({ timeout: 15000 });
+  // The simulation keeps running: if a queued patient started elsewhere after the proposal, the server refuses the
+  // stale approval and the row offers a re-preview on the current queue — the designed recovery path.
+  const first = await Promise.race([
+    toast(/Schedule v\d+ approved/).waitFor({ timeout: 15000 }).then(() => 'approved'),
+    row.getByRole('button', { name: 'Re-preview on current queue' }).waitFor({ timeout: 15000 }).then(() => 'stale'),
+  ]);
+  if (first === 'stale') {
+    info('approval refused as stale (a patient started after the preview) → re-preview and approve again');
+    await row.getByRole('button', { name: 'Re-preview on current queue' }).click();
+    const fresh = approvals().locator('li').filter({ hasText: proposal.code }).first();
+    await fresh.getByRole('button', { name: 'Approve' }).waitFor({ timeout: 30000 });
+    await fresh.getByRole('button', { name: 'Approve' }).click();
+    await toast(/Schedule v\d+ approved/).waitFor({ timeout: 15000 });
+  }
   await page.waitForTimeout(1500);
   ok((await activeVersion()) > v0, `radiologist approval committed a new version (v${v0} → v${await activeVersion()})`);
   // clinical priority on the first routine patient waiting for CT-1
@@ -117,6 +130,35 @@ await step(page, 'radtech-emergency-commit', async () => {
   await prop.getByRole('button', { name: 'Approve & Commit' }).click();
   await toast(/Trauma routed to CT-\d/).waitFor({ timeout: 15000 });
   ok((await page.getByRole('dialog').filter({ hasText: 'authorize routing' }).count()) === 0, 'radtech approve & commit → routed, modal closed');
+});
+
+await step(page, 'prealert-hold-readiness-standdown', async () => {
+  await live.getByRole('button', { name: 'Inject Emergency' }).click();
+  const em = page.getByRole('dialog').filter({ hasText: 'Register Emergency' });
+  await em.getByRole('radio', { name: /Code Stroke/ }).click();
+  await em.getByRole('radio', { name: /Pre-alert \(on the way\)/ }).click();
+  await em.getByRole('radio', { name: '20 min' }).click();
+  await em.getByText('AI recommended').waitFor({ timeout: 30000 });
+  await em.getByRole('button', { name: 'Propose Re-Route' }).click();
+  const prop = page.getByRole('dialog').filter({ hasText: 'authorize routing' });
+  await prop.waitFor({ timeout: 30000 });
+  ok(/arriving ~\d\d:\d\d/.test(await text(prop)) && /IV line\s*Pending/.test(await text(prop)), 'pre-alert proposal shows the expected arrival and the open readiness items');
+  await prop.getByRole('button', { name: 'Approve & Commit' }).click();
+  await toast(/held for arrival ~\d\d:\d\d/).waitFor({ timeout: 15000 });
+  const board = section(page, live, 'Emergency board');
+  const row = board.locator('li').filter({ hasText: 'Pre-alert · ambulance' }).filter({ hasText: 'room held' }).first();
+  await row.waitFor({ timeout: 15000 });
+  ok(/ETA \d\d:\d\d · in \d+ min/.test(await text(row)), 'board shows the held room with the ETA countdown');
+  await row.getByRole('button', { name: 'Report IV line done' }).click();
+  await toast(/IV line reported done/).waitFor({ timeout: 15000 });
+  await row.getByText(/IV line\s*Done/).waitFor({ timeout: 15000 });
+  ok(true, 'IV line reported done before arrival');
+  await page.screenshot({ path: `${OUT}/backend-emergency-board.png`, fullPage: false });
+  await row.getByRole('button', { name: 'Stand down' }).click();
+  await row.getByLabel(/Reason for standing down/).fill('E2E: diverted to the stroke centre (synthetic)');
+  await row.getByRole('button', { name: 'Stand down' }).click();
+  await toast(/stood down — the room is no longer held/).waitFor({ timeout: 15000 });
+  ok(true, 'pre-alert stood down → room released');
 });
 
 await step(page, 'machine-downtime', async () => {

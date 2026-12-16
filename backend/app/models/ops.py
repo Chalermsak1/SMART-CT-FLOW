@@ -156,6 +156,27 @@ class SimState(Base):
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow, nullable=False)
 
 
+class DepartmentSettings(Base):
+    """Single-row settings a department adjusts to fit its own practice (hours, emergency targets)."""
+
+    __tablename__ = "department_settings"
+    __table_args__ = (
+        CheckConstraint("closing_min > opening_min", name="hours"),
+        CheckConstraint("door_to_ct_target_min > 0 and ct_within_target_min > 0", name="targets"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    opening_min: Mapped[float] = mapped_column(Float, nullable=False, default=480.0)  # 08:00
+    closing_min: Mapped[float] = mapped_column(Float, nullable=False, default=1200.0)  # 20:00
+    door_to_ct_target_min: Mapped[float] = mapped_column(Float, nullable=False, default=25.0)
+    ct_within_target_min: Mapped[float] = mapped_column(Float, nullable=False, default=60.0)
+    row_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow, nullable=False)
+
+    __mapper_args__ = {"version_id_col": row_version}
+
+
 class IntegrationMessage(Base):
     """Integration messages: FHIR between the simulated hospitals (mock network) and DICOM from CT scanners."""
 

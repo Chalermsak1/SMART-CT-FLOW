@@ -196,6 +196,7 @@ class PreparationTask(Base):
     started_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     completed_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    note: Mapped[str | None] = mapped_column(String(200))  # e.g. "reported by the ambulance crew", waiver reason
 
     exam: Mapped[ExaminationOrder] = relationship(back_populates="prep_tasks")
 

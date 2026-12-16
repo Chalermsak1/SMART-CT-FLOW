@@ -12,7 +12,12 @@ from app.core.errors import NotFound
 from app.core.permissions import Perm
 from app.database.session import SessionLocal, get_db
 from app.models import EmergencyCase, SchedulePlan, User
-from app.schemas.requests import ApproveRequest, EmergencyCreate, EmergencyPreview, EmergencyWhatIf, RejectRequest
+from app.core.errors import Forbidden
+from app.core.permissions import has_perm
+from app.schemas.requests import (
+    ApproveRequest, EmergencyCreate, EmergencyEta, EmergencyPreview, EmergencyReadiness, EmergencyStandDown,
+    EmergencyWhatIf, RejectRequest,
+)
 from app.services import emergency as E
 from app.services import idempotency as I
 from app.services import schedule as S
@@ -47,7 +52,10 @@ def what_if(body: EmergencyWhatIf, user: User = Depends(require(Perm.CREATE_EMER
             s.optimizer_time_limit_s = min(saved, 1.2)
             now = sim_now(db)
             case, _plan = E.create_emergency(db, user=user, emergency_type=body.emergency_type, now=now,
-                                             mobility=body.mobility, weight_kg=body.weight_kg)
+                                             mobility=body.mobility, weight_kg=body.weight_kg, eta_min=body.eta_min,
+                                             source=body.source, iv_in_situ=body.iv_in_situ,
+                                             contrast_screened=body.contrast_screened,
+                                             egfr_available=body.egfr_available)
             analysis = dict(case.analysis)
             recommended = {"machine_id": case.recommended_machine_id, "door_to_ct_min": case.predicted_door_to_ct}
             options = []
@@ -83,7 +91,9 @@ def create(body: EmergencyCreate, idem: str | None = IdempotencyKey, db: Session
             return cached["body"] | {"idempotent_replay": True}
         case, _plan = E.create_emergency(db, user=user, emergency_type=body.emergency_type, now=sim_now(db),
                                          mobility=body.mobility, weight_kg=body.weight_kg, isolation=body.isolation,
-                                         note=body.note, force_machine=body.force_machine)
+                                         note=body.note, force_machine=body.force_machine, eta_min=body.eta_min,
+                                         source=body.source, iv_in_situ=body.iv_in_situ,
+                                         contrast_screened=body.contrast_screened, egfr_available=body.egfr_available)
         db.flush()
         out = _with_plan(db, case)
         I.store(db, key=idem, user_id=user.id, scope="emergency.create", payload=payload, status_code=201, body=out)
@@ -145,5 +155,54 @@ def reject(case_id: int, body: RejectRequest, db: Session = Depends(get_db),
         if not case.proposed_plan_id:
             raise NotFound("no routing proposal to reject")
         S.reject(db, plan_id=case.proposed_plan_id, user=user, reason=body.reason, now=sim_now(db))
+        db.commit()
+        return _with_plan(db, case)
+
+
+@router.post("/{case_id}/arrived", summary="Pre-alerted patient is at the ED door (door-to-CT is measured from now)")
+def arrived(case_id: int, db: Session = Depends(get_db), user: User = Depends(require(Perm.CREATE_EMERGENCY))) -> dict:
+    with ops_write():
+        case = _get(db, case_id)
+        now = sim_now(db)
+        if case.status not in E.ACTIVE:
+            raise NotFound(f"{case.code} is {case.status}")
+        E.mark_arrived(db, case, now=now, at=now.minute, user=user)
+        db.commit()
+        return _with_plan(db, case)
+
+
+@router.post("/{case_id}/eta", summary="Update the expected arrival of a pre-alerted patient")
+def eta(case_id: int, body: EmergencyEta, db: Session = Depends(get_db),
+        user: User = Depends(require(Perm.CREATE_EMERGENCY))) -> dict:
+    with ops_write():
+        case = _get(db, case_id)
+        E.update_eta(db, case, eta_min=body.eta_min, now=sim_now(db), user=user)
+        db.commit()
+        return _with_plan(db, case)
+
+
+@router.post("/{case_id}/readiness/{kind}", summary="Report a CT-readiness item done, or waive the kidney-function wait")
+def readiness(case_id: int, kind: str, body: EmergencyReadiness, db: Session = Depends(get_db),
+              user: User = Depends(require(Perm.READ_OPERATIONS))) -> dict:
+    # Reporting an item: ED or CT staff (emergency or preparation rights). Waiving the eGFR wait is a clinical
+    # decision: radiologists (and admins) only.
+    needed = Perm.SET_PRIORITY if body.action == "waive" else None
+    if needed is not None and not has_perm(user.role, needed):
+        raise Forbidden(f"Role '{user.role}' may not waive a readiness check; a radiologist decides")
+    if needed is None and not (has_perm(user.role, Perm.CREATE_EMERGENCY) or has_perm(user.role, Perm.UPDATE_PREP)):
+        raise Forbidden(f"Role '{user.role}' may not update emergency readiness")
+    with ops_write():
+        case = _get(db, case_id)
+        E.update_readiness(db, case, kind=kind, action=body.action, note=body.note, now=sim_now(db), user=user)
+        db.commit()
+        return _with_plan(db, case)
+
+
+@router.post("/{case_id}/stand-down", summary="The announced patient will not come: release the held room")
+def stand_down(case_id: int, body: EmergencyStandDown, db: Session = Depends(get_db),
+               user: User = Depends(require(Perm.CREATE_EMERGENCY))) -> dict:
+    with ops_write():
+        case = _get(db, case_id)
+        E.stand_down(db, case, reason=body.reason, now=sim_now(db), user=user)
         db.commit()
         return _with_plan(db, case)

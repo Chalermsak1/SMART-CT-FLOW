@@ -9,6 +9,7 @@ import { EventLog } from '../dashboard/EventLog';
 import { Button, Card, Segmented, SyntheticTag } from '../layout/primitives';
 import { BackendEmergencyModal } from './BackendEmergencyModal';
 import { BackendMachineCard } from './BackendMachineCard';
+import { EmergencyBoard } from './EmergencyBoard';
 import { ApprovalsPanel, BackendKpis, BackendPrepPanel, BackendTransferPanel } from './BackendPanels';
 
 const SCENARIO_LABEL: Record<string, string> = {
@@ -141,6 +142,8 @@ export function BackendLive() {
           <BackendMachineCard key={m.id} m={m} queue={snap.queue[m.id] ?? []} utilization={snap.kpis.utilization[m.id] ?? 0} t={t} dicom={snap.dicom} />
         ))}
       </div>
+
+      <EmergencyBoard snap={snap} t={t} />
 
       <div className="grid gap-5 lg:grid-cols-12">
         <div className="lg:col-span-5">

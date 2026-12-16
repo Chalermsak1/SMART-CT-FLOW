@@ -14,7 +14,9 @@ from alembic.config import Config
 from sqlalchemy import inspect
 from sqlalchemy.engine import Connection, Engine
 
-HEAD = "0003_circular_fks"
+HEAD = "0004_prealert"
+# The newest table each revision adds: an unversioned database built by create_all is stamped at the newest one present.
+NEWEST_TABLE = [("department_settings", "0004_prealert"), ("dicom_mpps", "0003_circular_fks")]
 INITIAL = "0001_initial"
 SCRIPTS = Path(__file__).resolve().parents[2] / "alembic"
 
@@ -56,6 +58,6 @@ def _upgrade(conn: Connection, base) -> None:  # noqa: ANN001
         command.stamp(cfg, "head")
         return
     if "alembic_version" not in tables:
-        # Unversioned: created by create_all. With the newest table present it is current, otherwise 0001.
-        command.stamp(cfg, "head" if "dicom_mpps" in tables else INITIAL)
+        # Unversioned: created by create_all, at the revision of the newest table it has (0001 if none).
+        command.stamp(cfg, next((rev for table, rev in NEWEST_TABLE if table in tables), INITIAL))
     command.upgrade(cfg, "head")

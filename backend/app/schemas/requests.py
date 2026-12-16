@@ -10,6 +10,7 @@ Protocol = Literal["brain", "chest", "abdomen", "cta"]
 Mobility = Literal["ambulatory", "wheelchair", "stretcher", "icu"]
 Category = Literal["OPD", "IPD", "ICU", "ER", "TRANSFER"]
 EmergencyType = Literal["stroke", "trauma", "pulmonary_embolism", "acute_abdomen"]
+EmergencySource = Literal["ed", "ems", "referral"]
 MachineId = Literal["CT-1", "CT-2"]
 
 
@@ -110,7 +111,17 @@ class RollbackRequest(Strict):
     reason: str = Field(min_length=3, max_length=300)
 
 
-class EmergencyCreate(Strict):
+class _Arrival(Strict):
+    """At the ED door now, or announced before arrival (pre-alert), with what is known of CT readiness."""
+
+    eta_min: float | None = Field(default=None, gt=0, le=180, description="Pre-alert: expected arrival in minutes")
+    source: EmergencySource | None = Field(default=None, description="ed (at the door), ems or referral (pre-alert)")
+    iv_in_situ: bool = True
+    contrast_screened: bool = True
+    egfr_available: bool = True
+
+
+class EmergencyCreate(_Arrival):
     emergency_type: EmergencyType
     mobility: Mobility = "stretcher"
     weight_kg: float = Field(default=75.0, gt=0, lt=400)
@@ -119,10 +130,31 @@ class EmergencyCreate(Strict):
     force_machine: MachineId | None = None
 
 
-class EmergencyWhatIf(Strict):
+class EmergencyWhatIf(_Arrival):
     emergency_type: EmergencyType
     mobility: Mobility = "stretcher"
     weight_kg: float = Field(default=75.0, gt=0, lt=400)
+
+
+class EmergencyEta(Strict):
+    eta_min: float = Field(gt=0, le=180)
+
+
+class EmergencyReadiness(Strict):
+    action: Literal["done", "waive"] = "done"
+    note: str | None = Field(default=None, max_length=200)
+
+
+class EmergencyStandDown(Strict):
+    reason: str = Field(min_length=3, max_length=200)
+
+
+class DepartmentSettingsUpdate(Strict):
+    opening_min: float | None = Field(default=None, ge=0, le=24 * 60)
+    closing_min: float | None = Field(default=None, ge=0, le=24 * 60)
+    door_to_ct_target_min: float | None = Field(default=None, gt=0, le=240)
+    ct_within_target_min: float | None = Field(default=None, gt=0, le=240)
+    expected_version: int | None = None
 
 
 class EmergencyPreview(Strict):
@@ -230,7 +262,7 @@ class AdvanceRequest(Strict):
 
 class ResetRequest(Strict):
     scenario: Literal["normal", "high_volume", "uneven", "emergency_case1", "emergency_case2", "multi_emergency",
-                      "delayed_transfer", "machine_downtime", "shadow"] = "normal"
+                      "delayed_transfer", "machine_downtime", "prealert", "shadow"] = "normal"
     seed: int | None = Field(default=None, ge=0, le=2**31 - 1)
     n_patients: int | None = Field(default=None, ge=10, le=400)
     start_minute: float | None = Field(default=None, ge=8 * 60, le=19 * 60)

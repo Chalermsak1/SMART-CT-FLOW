@@ -23,6 +23,20 @@ TIE_TOLERANCE_MIN = 1.0
 STAFF_CALL_IN_MIN = 3.0
 
 
+def emergency_ready_at(*, now: float, door: float, ed_prep_min: float, spec: C.MachineSpec) -> float:
+    """When the patient can be at this room: from the door (or now), the ED readiness work, then transport.
+
+    A room without staff on hand calls them in. At the door that call starts now and adds to the transport; with a
+    pre-alert (the door is still ahead) staff are called while the patient is on the way, so only the later of the
+    two counts.
+    """
+    call_in = 0.0 if spec.staff_ready else STAFF_CALL_IN_MIN
+    at_room = max(now, door) + ed_prep_min + spec.transport_from_ed_min
+    if door > now:
+        return max(at_room, now + call_in)
+    return at_room + call_in
+
+
 @dataclass
 class MachineOption:
     machine_id: str
@@ -114,7 +128,7 @@ def analyse(job: Job, machines: dict[str, MachineState], now: float, *, ahead: l
         co = C.changeover_min(ms.spec, q_proto, q_contrast, job.protocol, job.contrast)
         avail = max(now, q50)
         avail90 = max(now, q90)
-        ready = max(now, door) + transport
+        ready = emergency_ready_at(now=now, door=door, ed_prep_min=job.ed_prep_min, spec=ms.spec)
         pre = jd.pre_scan if jd else 0.0
         room_in = max(avail + co, ready)
         room_in90 = max(avail90 + co, ready)

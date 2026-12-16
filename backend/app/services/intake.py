@@ -51,7 +51,8 @@ def create_patient(db: Session, *, hospital_id: int, category: str, mobility: st
 def create_exam(db: Session, *, patient: Patient, protocol: str, contrast: bool, priority: int, day: date,
                 status: str, requested_at: datetime, is_emergency: bool = False, priority_set_by: int | None = None,
                 priority_reason: str | None = None, appointment_at: datetime | None = None,
-                expected_arrival_at: datetime | None = None, transport_min: float = 1.5) -> ExaminationOrder:
+                expected_arrival_at: datetime | None = None, transport_min: float = 1.5,
+                contrast_screened: bool = True, await_egfr: bool = True) -> ExaminationOrder:
     if protocol not in C.PROTOCOLS:
         raise ValueError(f"unknown protocol {protocol}")
     if C.PROTOCOLS[protocol]["contrast_policy"] == "always":
@@ -71,7 +72,8 @@ def create_exam(db: Session, *, patient: Patient, protocol: str, contrast: bool,
     db.flush()
     for i, (kind, uses_bay) in enumerate(C.prep_steps(
             category=patient.category, mobility=patient.mobility, contrast=contrast, egfr_recent=patient.egfr_recent,
-            iv_in_situ=patient.iv_in_situ, emergency=is_emergency)):
+            iv_in_situ=patient.iv_in_situ, emergency=is_emergency, contrast_screened=contrast_screened,
+            await_egfr=await_egfr)):
         key = C.gown_kind(protocol) if kind == "gown" else kind
         est = transport_min if kind == "ed_transport" else C.PREP[key][0]
         db.add(PreparationTask(exam_id=ex.id, kind=kind, seq=i, required=True, uses_bay=uses_bay, est_min=est))

@@ -35,6 +35,7 @@ class Job:
     is_emergency: bool = False
     door_at: float | None = None
     release_by_machine: dict[str, float] = field(default_factory=dict)  # emergencies: door + transport(m)
+    ed_prep_min: float = 0.0  # emergencies: CT-readiness work still to do in the ED (IV line, screen, eGFR)
     prior_machine: str | None = None
     prior_start: float | None = None
     prior_sequence: int | None = None

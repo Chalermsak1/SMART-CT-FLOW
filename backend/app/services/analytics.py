@@ -114,12 +114,13 @@ def kpis(db: Session, now: SimNow, exams: list[ExaminationOrder] | None = None) 
         util[m] = round(min(1.0, busy / span), 4) if t > C.OPERATING_START_MIN else 0.0
     pm = process_mining(exams, now, window_min=120.0)
     hours = max(1e-6, span / 60)
+    targets = emergency_targets(db, em_cases)
     return {
         "total_scheduled": len(routine),
         "completed": len(completed),
         "remaining": len(routine) - len(completed),
         "in_progress": sum(1 for e in exams if e.status in ("in_room", "scanning", "turnover")),
-        "emergencies_total": len(em_cases),
+        "emergencies_total": sum(1 for c in em_cases if c.status != "cancelled"),
         "emergencies_completed": sum(1 for c in em_cases if c.status == "completed"),
         "emergencies_pending_approval": sum(1 for c in em_cases if c.status in ("received", "proposed", "rejected")),
         "avg_wait_min": round(float(np.mean(waits)), 2) if waits else 0.0,
@@ -129,4 +130,27 @@ def kpis(db: Session, now: SimNow, exams: list[ExaminationOrder] | None = None) 
         "throughput_per_hour": round(sum(1 for e in exams if e.status == "completed") / hours, 2) if t > C.OPERATING_START_MIN else 0.0,
         "bottleneck": next(({"stage": s["id"], "label": s["label"], "mean": s["mean"], "p90": s["p90"], "target": s["target"],
                              "score": s["score"]} for s in pm["stages"] if s["bottleneck"]), None),
+        "targets": targets,
+    }
+
+
+def emergency_targets(db: Session, em_cases: list[EmergencyCase]) -> dict:
+    """Today's emergencies against the department's targets (door-to-CT, CT within the service window) and how many
+    were announced before arrival. Stood-down pre-alerts are not counted."""
+    from app.services import department as D
+
+    st = D.get(db)
+    cases = [c for c in em_cases if c.status != "cancelled"]
+    scanned = sorted(c.actual_door_to_ct for c in cases if c.actual_door_to_ct is not None)
+    waiting = [c for c in cases if c.actual_door_to_ct is None and c.status in ("received", "proposed", "approved", "rejected")]
+    return {
+        "door_to_ct_target_min": st.door_to_ct_target_min, "ct_within_target_min": st.ct_within_target_min,
+        "total": len(cases), "scanned": len(scanned),
+        "door_to_ct_met": sum(1 for d in scanned if d <= st.door_to_ct_target_min),
+        "ct_within_met": sum(1 for d in scanned if d <= st.ct_within_target_min),
+        "median_door_to_ct_min": round(float(np.median(scanned)), 1) if scanned else None,
+        "prealerted": sum(1 for c in cases if c.prealert_at is not None),
+        "stood_down": len(em_cases) - len(cases),
+        "at_risk": [{"code": c.code, "predicted_door_to_ct": c.predicted_door_to_ct} for c in waiting
+                    if c.predicted_door_to_ct is not None and c.predicted_door_to_ct > st.door_to_ct_target_min],
     }

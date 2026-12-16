@@ -1,7 +1,7 @@
 import { Ambulance, ChevronDown, CircleCheck, ClipboardList, Droplet, FlaskConical, Gauge, History, Hospital, Hourglass, Loader, Magnet, Navigation, ShieldCheck, Siren, Syringe, TrafficCone, TriangleAlert } from 'lucide-react';
 import { useState } from 'react';
 import { ApiError, api, newIdempotencyKey } from '../../api/client';
-import type { EmergencySnapshot, ExamBrief, Kpis, PendingPlan, PlanChanges, Snapshot, TransferSnapshot } from '../../api/types';
+import type { ExamBrief, Kpis, PendingPlan, PlanChanges, Snapshot, TransferSnapshot } from '../../api/types';
 import { useBackend } from '../../hooks/useBackend';
 import { useToast } from '../../hooks/useToast';
 import { CATEGORY_CLASS, EMERGENCY_LABEL, examLabel } from '../../lib/backendView';
@@ -69,7 +69,6 @@ export function BackendKpis({ k }: { k: Kpis }) {
 
 // ── Approvals + emergencies ──────────────────────────────────────────────────
 
-const EM_TONE: Record<EmergencySnapshot['status'], Tone> = { received: 'warning', proposed: 'warning', approved: 'primary', rejected: 'neutral', in_scan: 'danger', completed: 'success' };
 
 function PlanRow({ p, snap }: { p: PendingPlan; snap: Snapshot }) {
   const be = useBackend();
@@ -179,7 +178,6 @@ export function ApprovalsPanel({ snap }: { snap: Snapshot }) {
   const [busy, setBusy] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const pending = snap.schedule.pending;
-  const ems = snap.emergencies.filter((e) => e.status !== 'rejected').slice(-5).reverse();
   const reoptimize = async () => {
     setBusy(true);
     try {
@@ -229,22 +227,6 @@ export function ApprovalsPanel({ snap }: { snap: Snapshot }) {
           <VersionHistory activeVersion={snap.schedule.active_version} />
         </div>
       )}
-      <div className="mt-4 eyebrow">Emergencies today</div>
-      <ul className="mt-2 space-y-1">
-        {ems.length === 0 && <li className="text-[12px] text-muted">None registered.</li>}
-        {ems.map((e) => (
-          <li key={e.id} className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-[12px] odd:bg-canvas/70">
-            <Siren className="h-3.5 w-3.5 shrink-0 text-danger" aria-hidden />
-            <span className="font-semibold text-ink">{e.code}</span>
-            <span className="text-ink-2">{EMERGENCY_LABEL[e.type]}</span>
-            <span className="num text-muted">door {clock(e.door)}</span>
-            <Badge tone={EM_TONE[e.status]}>{e.status.replace('_', ' ')}</Badge>
-            <span className="num ml-auto shrink-0 text-muted">
-              {e.machine_id ?? e.recommended_machine ?? '—'} · {e.actual_door_to_ct !== null ? `door-to-CT ${fixed(e.actual_door_to_ct)} min` : e.predicted_door_to_ct !== null ? `pred. ${fixed(e.predicted_door_to_ct)} min` : ''}
-            </span>
-          </li>
-        ))}
-      </ul>
     </Card>
   );
 }

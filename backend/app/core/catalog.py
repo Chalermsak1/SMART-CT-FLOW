@@ -40,11 +40,17 @@ CAPABILITIES: dict[str, dict[str, tuple[bool, bool, float, bool]]] = {
 }
 
 # Emergency presentations -> (protocol, contrast, scan multiplier, extra scan minutes)
+# await_egfr: whether this pathway waits for a kidney-function result before contrast when none is available.
+# These are demonstration protocol settings, not clinical guidance: each radiology department sets its own.
 EMERGENCY_PROFILES: dict[str, dict] = {
-    "stroke": dict(protocol="cta", contrast=True, scan_mult=1.0, scan_extra=2.0, label="Code Stroke (NCCT + CTA)"),
-    "trauma": dict(protocol="abdomen", contrast=True, scan_mult=1.8, scan_extra=0.0, label="Major trauma (whole body)"),
-    "pulmonary_embolism": dict(protocol="cta", contrast=True, scan_mult=0.9, scan_extra=0.0, label="CTPA (suspected PE)"),
-    "acute_abdomen": dict(protocol="abdomen", contrast=True, scan_mult=1.0, scan_extra=0.0, label="Acute abdomen"),
+    "stroke": dict(protocol="cta", contrast=True, scan_mult=1.0, scan_extra=2.0, label="Code Stroke (NCCT + CTA)",
+                   await_egfr=False),
+    "trauma": dict(protocol="abdomen", contrast=True, scan_mult=1.8, scan_extra=0.0, label="Major trauma (whole body)",
+                   await_egfr=False),
+    "pulmonary_embolism": dict(protocol="cta", contrast=True, scan_mult=0.9, scan_extra=0.0, label="CTPA (suspected PE)",
+                               await_egfr=True),
+    "acute_abdomen": dict(protocol="abdomen", contrast=True, scan_mult=1.0, scan_extra=0.0, label="Acute abdomen",
+                          await_egfr=True),
 }
 
 # Transparent baseline duration components: (median minutes, lognormal sigma) ------------------
@@ -161,10 +167,22 @@ def gown_kind(protocol: str) -> str:
 
 
 def prep_steps(*, category: str, mobility: str, contrast: bool, egfr_recent: bool, iv_in_situ: bool,
-               emergency: bool, prep_bay: bool = True) -> list[tuple[str, bool]]:
-    """External preparation steps (kind, uses_prep_bay) — never part of room occupancy."""
+               emergency: bool, prep_bay: bool = True, contrast_screened: bool = True,
+               await_egfr: bool = True) -> list[tuple[str, bool]]:
+    """External preparation steps (kind, uses_prep_bay) — never part of room occupancy.
+
+    An emergency is prepared in the ED (no prep bay): whatever the CT-readiness checklist still lacks for a contrast
+    scan (safety screen, a kidney-function result where the pathway waits for one, an IV line), then the transport.
+    """
     if emergency:
-        return [("ed_transport", False)]
+        steps = []
+        if contrast and not contrast_screened:
+            steps.append(("screening", False))
+        if contrast and not egfr_recent and await_egfr:
+            steps.append(("lab_egfr", False))
+        if contrast and not iv_in_situ:
+            steps.append(("iv_cannulation", False))
+        return [*steps, ("ed_transport", False)]
     steps: list[tuple[str, bool]] = []
     if category == "OPD":
         steps.append(("check_in", False))

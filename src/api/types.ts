@@ -169,12 +169,46 @@ export interface TransferSnapshot {
   clinical_summary: string | null;
 }
 
+export type ReadinessKind = 'screening' | 'lab_egfr' | 'iv_cannulation' | 'team_briefed';
+export type ReadinessState = 'ready' | 'pending' | 'in_progress' | 'done' | 'waived' | 'not_awaited' | 'not_needed';
+
+export interface ReadinessItem {
+  kind: ReadinessKind;
+  label: string;
+  state: ReadinessState;
+  note: string | null;
+  est_min: number | null;
+  can_waive: boolean;
+}
+
+export type EmergencySource = 'ed' | 'ems' | 'referral';
+
+/** At the ED door now (no eta_min), or announced before arrival, with what is known of CT readiness. */
+export interface EmergencyArrival {
+  eta_min?: number | null;
+  source?: EmergencySource | null;
+  iv_in_situ?: boolean;
+  contrast_screened?: boolean;
+  egfr_available?: boolean;
+}
+
 export interface EmergencySnapshot {
   id: number;
   code: string;
   type: ApiEmergencyType;
   label?: string;
-  status: 'received' | 'proposed' | 'approved' | 'rejected' | 'in_scan' | 'completed';
+  status: 'received' | 'proposed' | 'approved' | 'rejected' | 'in_scan' | 'completed' | 'cancelled';
+  source?: EmergencySource;
+  prealert?: boolean;
+  prealert_at?: number | null;
+  expected_door?: number | null;
+  arrived?: number | null;
+  eta_in_min?: number | null;
+  readiness?: ReadinessItem[];
+  ed_readiness_min?: number;
+  stand_down_reason?: string | null;
+  at_risk?: boolean;
+  contrast?: boolean | null;
   door: number;
   door_clock?: string;
   case_type: 'case1' | 'case2' | 'single' | 'both_idle' | null;
@@ -246,6 +280,32 @@ export interface Kpis {
   throughput_per_hour: number;
   bottleneck: { stage: string; label: string; mean: number; p90: number; target: number; score: number } | null;
   est_finish: number | null;
+  targets?: EmergencyTargets;
+}
+
+/** Today's emergencies against the department's own targets. */
+export interface EmergencyTargets {
+  door_to_ct_target_min: number;
+  ct_within_target_min: number;
+  total: number;
+  scanned: number;
+  door_to_ct_met: number;
+  ct_within_met: number;
+  median_door_to_ct_min: number | null;
+  prealerted: number;
+  stood_down: number;
+  at_risk: { code: string; predicted_door_to_ct: number }[];
+}
+
+export interface DepartmentSettings {
+  opening_min: number;
+  closing_min: number;
+  opening: string;
+  closing: string;
+  door_to_ct_target_min: number;
+  ct_within_target_min: number;
+  row_version: number;
+  defaults: { opening_min: number; closing_min: number; door_to_ct_target_min: number; ct_within_target_min: number };
 }
 
 export interface OpEvent {

@@ -13,6 +13,7 @@ from app.models.clinical import ExaminationOrder, Patient
 TRANSFER_STATUSES = ("requested", "accepted", "patient_ready", "departed", "arrived", "ct_ready", "scanned", "cancelled")
 EMERGENCY_TYPES = ("stroke", "trauma", "pulmonary_embolism", "acute_abdomen")
 EMERGENCY_STATUSES = ("received", "proposed", "approved", "rejected", "in_scan", "completed", "cancelled")
+EMERGENCY_SOURCES = ("ed", "ems", "referral")  # at the ED door / ambulance pre-alert / referring-hospital pre-alert
 
 
 class TransferCase(Base, TimestampMixin):
@@ -95,6 +96,7 @@ class EmergencyCase(Base, TimestampMixin):
         CheckConstraint("emergency_type in (" + ", ".join(repr(s) for s in EMERGENCY_TYPES) + ")", name="type"),
         CheckConstraint("status in (" + ", ".join(repr(s) for s in EMERGENCY_STATUSES) + ")", name="status"),
         CheckConstraint("case_type is null or case_type in ('case1','case2','single','both_idle')", name="case_type"),
+        CheckConstraint("source in (" + ", ".join(repr(s) for s in EMERGENCY_SOURCES) + ")", name="source"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -102,8 +104,13 @@ class EmergencyCase(Base, TimestampMixin):
     patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id"), nullable=False)
     exam_id: Mapped[int] = mapped_column(ForeignKey("examination_orders.id"), unique=True, nullable=False)
     emergency_type: Mapped[str] = mapped_column(String(24), nullable=False)
+    # Expected arrival until the patient is at the door (pre-alert), then the actual arrival.
     door_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
     status: Mapped[str] = mapped_column(String(12), nullable=False, default="received", index=True)
+    source: Mapped[str] = mapped_column(String(12), nullable=False, default="ed", server_default="ed")
+    prealert_at: Mapped[datetime | None] = mapped_column(UTCDateTime)  # when the pre-alert was received
+    expected_door_at: Mapped[datetime | None] = mapped_column(UTCDateTime)  # the latest announced arrival time
+    stand_down_reason: Mapped[str | None] = mapped_column(String(200))
     case_type: Mapped[str | None] = mapped_column(String(12))
     analysis: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     recommended_machine_id: Mapped[str | None] = mapped_column(ForeignKey("ct_machines.id"))

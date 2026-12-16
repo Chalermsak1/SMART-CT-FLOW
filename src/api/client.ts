@@ -4,7 +4,9 @@ import type {
   AccuracyReport,
   AuthUser,
   BenefitStudy,
+  DepartmentSettings,
   DurationPrediction,
+  EmergencyArrival,
   EmergencyCaseResponse,
   EtaPrediction,
   ForecastResponse,
@@ -123,9 +125,18 @@ export const api = {
     request<{ scenario: string; description: string; patients: number }>(v1('/simulation/reset'), { method: 'POST', body: { scenario, running }, timeoutMs: 120_000 }),
   scenarios: () => request<Record<string, { description: string; patients: number }>>(v1('/simulation/scenarios')),
 
-  emergencyWhatIf: (emergency_type: string) => request<WhatIfResponse>(v1('/emergencies/what-if'), { method: 'POST', body: { emergency_type }, timeoutMs: 45_000 }),
-  createEmergency: (emergency_type: string, force_machine: string | null, key: string) =>
-    request<EmergencyCaseResponse>(v1('/emergencies'), { method: 'POST', body: { emergency_type, force_machine }, idempotencyKey: key, timeoutMs: 45_000 }),
+  emergencyWhatIf: (emergency_type: string, arrival: EmergencyArrival = {}) =>
+    request<WhatIfResponse>(v1('/emergencies/what-if'), { method: 'POST', body: { emergency_type, ...arrival }, timeoutMs: 45_000 }),
+  createEmergency: (emergency_type: string, force_machine: string | null, key: string, arrival: EmergencyArrival = {}) =>
+    request<EmergencyCaseResponse>(v1('/emergencies'), { method: 'POST', body: { emergency_type, force_machine, ...arrival }, idempotencyKey: key, timeoutMs: 45_000 }),
+  emergencyArrived: (id: number) => request<EmergencyCaseResponse>(v1(`/emergencies/${id}/arrived`), { method: 'POST' }),
+  emergencyEta: (id: number, eta_min: number) => request<EmergencyCaseResponse>(v1(`/emergencies/${id}/eta`), { method: 'POST', body: { eta_min }, timeoutMs: 45_000 }),
+  emergencyReadiness: (id: number, kind: string, action: 'done' | 'waive', note?: string) =>
+    request<EmergencyCaseResponse>(v1(`/emergencies/${id}/readiness/${kind}`), { method: 'POST', body: { action, note }, timeoutMs: 45_000 }),
+  emergencyStandDown: (id: number, reason: string) => request<EmergencyCaseResponse>(v1(`/emergencies/${id}/stand-down`), { method: 'POST', body: { reason } }),
+  departmentSettings: () => request<DepartmentSettings>(v1('/department/settings')),
+  updateDepartmentSettings: (body: Partial<Pick<DepartmentSettings, 'opening_min' | 'closing_min' | 'door_to_ct_target_min' | 'ct_within_target_min'>> & { expected_version?: number }) =>
+    request<DepartmentSettings>(v1('/department/settings'), { method: 'PUT', body }),
   approveEmergency: (id: number, expected_active_version: number, key: string, comment?: string) =>
     request<EmergencyCaseResponse>(v1(`/emergencies/${id}/approve`), { method: 'POST', body: { expected_active_version, comment }, idempotencyKey: key }),
   previewEmergency: (id: number, force_machine: string | null = null) =>

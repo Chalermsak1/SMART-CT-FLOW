@@ -37,6 +37,7 @@ class Perm(StrEnum):
     TRAIN_MODELS = "ai:train"
     CONTROL_SIMULATION = "simulation:control"
     READ_AUDIT = "audit:read"
+    MANAGE_DEPARTMENT = "department:settings"  # opening hours, emergency targets, rooms in service
 
 
 _ALL = set(Perm)
@@ -46,6 +47,7 @@ ROLE_PERMISSIONS: dict[Role, set[Perm]] = {
     Role.RADIOLOGIST: {
         Perm.READ_OPERATIONS, Perm.READ_CLINICAL, Perm.MANAGE_EXAMS, Perm.SET_PRIORITY, Perm.OPTIMIZE,
         Perm.APPROVE_SCHEDULE, Perm.CREATE_EMERGENCY, Perm.RUN_ANALYTICS, Perm.RUN_SHADOW, Perm.READ_AUDIT,
+        Perm.MANAGE_DEPARTMENT,
     },
     Role.RADIOLOGIC_TECHNOLOGIST: {
         Perm.READ_OPERATIONS, Perm.READ_CLINICAL, Perm.OPERATE_QUEUE, Perm.UPDATE_PREP, Perm.MANAGE_MACHINES,
