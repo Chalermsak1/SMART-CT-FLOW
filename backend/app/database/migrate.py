@@ -14,7 +14,7 @@ from alembic.config import Config
 from sqlalchemy import inspect
 from sqlalchemy.engine import Connection, Engine
 
-HEAD = "0004_prealert"
+HEAD = "0005_room_release"
 # The newest table each revision adds: an unversioned database built by create_all is stamped at the newest one present.
 NEWEST_TABLE = [("department_settings", "0004_prealert"), ("dicom_mpps", "0003_circular_fks")]
 INITIAL = "0001_initial"

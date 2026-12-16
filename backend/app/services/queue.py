@@ -17,6 +17,7 @@ from app.scheduler.types import push_past_down
 from app.services.analytics import kpis, load_day
 from app.services.clock import SimNow
 from app.services.events import event_dict
+from app.services.modality import release_info
 from app.services.schedule import get_head
 
 PROTOCOL_LABEL = {k: v["name"] for k, v in C.PROTOCOLS.items()}
@@ -95,7 +96,8 @@ def snapshot(db: Session, now: SimNow, *, events_limit: int = 40, project: bool 
 
     machines = []
     unscheduled_rooms = set(db.scalars(select(PerformedProcedureStep.machine_id).where(
-        PerformedProcedureStep.status == "IN PROGRESS", PerformedProcedureStep.unscheduled.is_(True))).all())
+        PerformedProcedureStep.status == "IN PROGRESS", PerformedProcedureStep.unscheduled.is_(True),
+        PerformedProcedureStep.released_at.is_(None))).all())
     for row in db.scalars(select(CTMachine).order_by(CTMachine.id)).all():
         ms = state.machines.get(row.id)
         cur = next((e for e in exams if e.assigned_machine_id == row.id and e.status in ("in_room", "scanning", "turnover")), None)
@@ -110,6 +112,7 @@ def snapshot(db: Session, now: SimNow, *, events_limit: int = 40, project: bool 
                             "predicted_scan_end": (ms.available_at - (ms.remaining_total_p50 - ms.remaining_scan_p50)) if ms else None})
         q_m = queues.get(row.id, [])
         done = [e for e in exams if e.assigned_machine_id == row.id and e.status == "completed"]
+        release = release_info(db, row, now)
         machines.append({
             "id": row.id, "name": row.name, "lane": row.lane, "status": row.status, "phase": phase,
             "row_version": row.row_version, "staff_ready": row.staff_ready, "down_reason": row.down_reason,
@@ -119,7 +122,8 @@ def snapshot(db: Session, now: SimNow, *, events_limit: int = 40, project: bool 
             "available_at": ms.available_at if ms else t, "available_p90": ms.available_p90 if ms else t,
             "speed_factor": row.speed_factor, "icu_capable": row.icu_capable,
             "scanner": {"ae_title": row.ae_title, "progress_source": row.progress_source,
-                        "unscheduled_in_progress": row.id in unscheduled_rooms},
+                        "unscheduled_in_progress": row.id in unscheduled_rooms,
+                        "release": release[0], "overdue_min": release[1]},
         })
 
     bays = []

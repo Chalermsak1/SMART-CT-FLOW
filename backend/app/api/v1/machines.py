@@ -11,7 +11,9 @@ from app.core.errors import Conflict, NotFound
 from app.core.permissions import Perm
 from app.database.session import get_db
 from app.models import CTMachine, MachineCapability, SimState, User
-from app.schemas.requests import CapabilityUpdate, LaneAssistRequest, MachineSourceUpdate, MachineStatusUpdate
+from app.schemas.requests import (
+    CapabilityUpdate, LaneAssistRequest, MachineSettingsUpdate, MachineSourceUpdate, MachineStatusUpdate, RoomRelease,
+)
 from app.services import idempotency as I
 from app.services import machines as M
 from app.integrations.dicom import server as dicom_server
@@ -84,6 +86,30 @@ def set_progress_source(machine_id: str, body: MachineSourceUpdate, db: Session 
         now = sim_now(db)
         m = MOD.set_progress_source(db, machine_id=machine_id, source=body.source, user=user, now=now)
         out = {"machine": machine_dict(m, now)}
+        db.commit()
+        return out
+
+
+@router.put("/machines/{machine_id}/settings", tags=["machines"],
+            summary="A room's local facts: ED transport time, staff on site, injector priming, weight limit, ICU")
+def update_settings(machine_id: str, body: MachineSettingsUpdate, db: Session = Depends(get_db),
+                    user: User = Depends(require(Perm.MANAGE_MACHINES))) -> dict:
+    with ops_write():
+        now = sim_now(db)
+        m = M.update_settings(db, machine_id=machine_id, changes=body.model_dump(exclude={"expected_row_version"}),
+                              expected_row_version=body.expected_row_version, user=user, now=now)
+        db.commit()
+        db.refresh(m)
+        return machine_dict(m, now)
+
+
+@router.post("/machines/{machine_id}/release", tags=["machines"],
+             summary="Room free: release a scanner-driven room whose scanner never reported the end")
+def release_room(machine_id: str, body: RoomRelease, db: Session = Depends(get_db),
+                 user: User = Depends(require(Perm.MANAGE_MACHINES))) -> dict:
+    with ops_write():
+        out = MOD.release_room(db, machine_id=machine_id, exam_id=body.exam_id, outcome=body.outcome, user=user,
+                               now=sim_now(db))
         db.commit()
         return out
 

@@ -114,6 +114,18 @@ export interface ScannerInfo {
   ae_title: string;
   progress_source: 'simulation' | 'modality';
   unscheduled_in_progress: boolean;
+  /** A procedure the scanner started and has not ended, which staff may release ("Room free"). */
+  release?: RoomRelease | null;
+  /** Minutes past the time the open procedure should have ended (null while it may still be running). */
+  overdue_min?: number | null;
+}
+
+export interface RoomRelease {
+  kind: 'session' | 'unscheduled';
+  exam_id: number | null;
+  pseudo_id: string | null;
+  /** Simulated minute the procedure started. */
+  since: number;
 }
 
 /** The DICOM gateway (Modality Worklist + MPPS) as the live snapshot reports it. */
@@ -306,6 +318,59 @@ export interface DepartmentSettings {
   ct_within_target_min: number;
   row_version: number;
   defaults: { opening_min: number; closing_min: number; door_to_ct_target_min: number; ct_within_target_min: number };
+}
+
+/** A CT room as `GET /machines` returns it: the local facts a department adjusts (`PUT /machines/{id}/settings`). */
+export interface MachineInfo {
+  id: string;
+  name: string;
+  lane: string;
+  status: string;
+  transport_from_ed_min: number;
+  staff_ready: boolean;
+  injector_prime_min: number;
+  max_weight_kg: number;
+  icu_capable: boolean;
+  row_version: number;
+}
+
+export type MachineSettings = Pick<MachineInfo, 'transport_from_ed_min' | 'staff_ready' | 'injector_prime_min' | 'max_weight_kg' | 'icu_capable'>;
+
+export interface HoldoutMetrics {
+  n: number;
+  mae_min: number;
+  bias_min: number;
+  p80_coverage: number;
+  p90_coverage: number;
+}
+
+/** `POST /ai/calibration-import/preview`: a department's past room times, fitted on the earlier 70% and checked on the later 30%. */
+export interface CalibrationReport {
+  rows: { read: number; used: number; skipped: Record<string, number> };
+  ignored_columns: string[];
+  split: { fit: number; holdout: number; first: string; fit_until: string; holdout_from: string; last: string };
+  factors: Record<string, number>;
+  spread: Record<string, number>;
+  per_protocol: Record<string, { n_fit: number; median_ratio: number; factor: number; n_holdout: number; holdout_mae_current?: number; holdout_mae_imported?: number }>;
+  holdout: { current: HoldoutMetrics; imported: HoldoutMetrics };
+  better_on_holdout: boolean;
+  p90_tolerance: number;
+  applied: boolean;
+  note: string;
+}
+
+export interface CalibrationImportSummary {
+  version_id: number;
+  version: string;
+  applied_at: string;
+  rows: number;
+  fit: number;
+  holdout: number;
+  note: string | null;
+  factors: Record<string, number>;
+  date_range: [string, string] | null;
+  /** How the import did on its own later 30% when it was applied. */
+  holdout_check: { current: HoldoutMetrics; imported: HoldoutMetrics } | null;
 }
 
 export interface OpEvent {

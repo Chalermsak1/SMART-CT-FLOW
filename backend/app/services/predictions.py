@@ -74,10 +74,15 @@ def recalibrate(db: Session, *, min_samples: int = 5, shrink: float = 10.0, min_
 
     Ratios are taken against the *uncalibrated* prior, so repeated calls on the same data are idempotent.
     The report maps protocol → factor; the spread factors are under the "_spread" key.
+
+    If the department applied an import of its own past room times (services.local_calibration), its factors are
+    the starting point: live sessions shrink towards them instead of towards 1, a protocol with too few live
+    sessions keeps the imported factor, and the imported spread holds until enough sessions have completed.
     """
     from sqlalchemy.orm import selectinload
 
     from app.ai.duration import BaselineDurationModel, baseline_spread
+    from app.services.local_calibration import prior_calibration
 
     rows = db.execute(
         select(ScanSession, ExaminationOrder, Patient)
@@ -98,16 +103,23 @@ def recalibrate(db: Session, *, min_samples: int = 5, shrink: float = 10.0, min_
         if raw > 0 and sess.total_room_min:
             by_proto.setdefault(ex.protocol_code, []).append(sess.total_room_min / raw)
             history.append((x, sess.total_room_min))
+    imported, imported_spread, imp = prior_calibration(db)
     factors, report = {}, {}
+    for proto, f0 in imported.items():
+        factors[proto] = f0
+        report[proto] = {"n": 0, "factor": round(f0, 3), "from_import": True}
     for proto, ratios in by_proto.items():
         n = len(ratios)
         if n < min_samples:
             continue
         med = statistics.median(ratios)
-        f = max(0.8, min(1.25, 1 + (med - 1) * n / (n + shrink)))
+        f0 = imported.get(proto, 1.0)
+        f = max(0.8, min(1.25, f0 + (med - f0) * n / (n + shrink)))
         factors[proto] = f
         report[proto] = {"n": n, "median_ratio": round(med, 3), "factor": round(f, 3)}
-    spread: dict[float, float] = {}
+    if imp is not None:
+        report["_import"] = {"version_id": imp.id, "version": imp.version}
+    spread: dict[float, float] = dict(imported_spread)
     if len(history) >= min_spread_samples:
         calibrated = BaselineDurationModel(base.specs, calibration=factors, history_weight=base.history_weight,
                                            model_sigma=base.model_sigma)

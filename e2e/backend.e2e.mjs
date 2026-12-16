@@ -268,6 +268,28 @@ await step(page, 'predictor', async () => {
   await pr.getByText(/expected in the next 12 h/).waitFor({ timeout: 10000 });
   await pr.getByText('P90 coverage').waitFor({ timeout: 10000 });
   ok(true, 'process mining, emergency forecast and accuracy panels loaded');
+  // Fit to your hospital: the radiographer may change a room's facts, not the department's hours or targets.
+  const dept = pr.locator('[aria-label="Department settings"]');
+  await dept.getByText(/Version /).waitFor({ timeout: 10000 });
+  ok(await dept.getByLabel('Opens').isDisabled(), 'department hours are read-only for the radiographer');
+  const ct2 = pr.locator('[aria-label="Room settings"]').getByRole('group', { name: 'CT-2' });
+  const before = await ct2.getByLabel('ED to room (min)').inputValue();
+  await ct2.getByLabel('ED to room (min)').fill(String(Number(before) + 1));
+  await ct2.getByRole('button', { name: 'Save CT-2' }).click();
+  await toast(/CT-2 settings saved/).waitFor({ timeout: 10000 });
+  await page.waitForTimeout(500);
+  ok((await ct2.getByLabel('ED to room (min)').inputValue()) === String(Number(before) + 1), 'room setting saved and reloaded with its new version');
+  await pr.locator('[aria-label="Room settings"]').screenshot({ path: `${OUT}/backend-room-settings.png` });
+  await ct2.getByLabel('ED to room (min)').fill(before);
+  await ct2.getByRole('button', { name: 'Save CT-2' }).click();
+  await page.waitForTimeout(1000);
+  ok((await ct2.getByLabel('ED to room (min)').inputValue()) === before, 'room setting restored');
+  const imp = pr.locator('[aria-label="Tune predictions with your own room times"]');
+  await imp.getByRole('button', { name: 'Use the synthetic example' }).click();
+  const check = imp.getByRole('table', { name: 'Check on the later 30% of the data' });
+  await check.waitFor({ timeout: 60000 });
+  info((await text(check)).slice(0, 160));
+  ok((await imp.getByRole('button', { name: 'Apply to predictions' }).count()) === 0, 'import checked on later data; applying needs ai:train (not the radiographer)');
   await page.getByRole('tab', { name: /Live Orchestrator/ }).click();
   await logout();
 });

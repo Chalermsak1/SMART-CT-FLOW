@@ -148,7 +148,7 @@ def batching(body: BatchingRequest, db: Session = Depends(get_db), user: User = 
             before.setdefault(q.machine_id, []).append(q.exam_id)
         sol = optimize(state.jobs, state.machines, now.minute, weights=BATCH_WEIGHTS,
                        time_limit=max(3.0, s.optimizer_time_limit_s), workers=s.optimizer_workers, window=BATCH_WINDOW,
-                       deterministic=s.optimizer_deterministic)
+                       deterministic=s.optimizer_deterministic, op_end=state.op_end)
         win_ids = {p.exam_id for p in sol.placements[: sol.window_size]}
         win_jobs = [j for j in state.jobs if j.exam_id in win_ids]
         report = B.compare(win_jobs, state.machines, {m: [k for k in v if k in win_ids] for m, v in before.items()},

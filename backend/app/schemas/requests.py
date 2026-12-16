@@ -180,6 +180,35 @@ class MachineSourceUpdate(Strict):
     source: Literal["simulation", "modality"]
 
 
+class RoomRelease(Strict):
+    """Staff confirm a scanner-driven room is free although its scanner never reported the end."""
+
+    exam_id: int | None = Field(None, description="Who the room shows (null for an unscheduled procedure); "
+                                                  "refused if the room has changed since")
+    outcome: Literal["scanned", "not_scanned"] = Field(
+        "scanned", description="scanned: the scan was done; not_scanned: the patient left unscanned and goes back "
+                               "to the queue")
+
+
+class MachineSettingsUpdate(Strict):
+    """A room's local facts, which differ between hospitals and feed emergency routing and planning."""
+
+    expected_row_version: int = Field(description="the machine row version the change is based on (409 if stale)")
+    transport_from_ed_min: float | None = Field(None, ge=0, le=30, description="ED to this room, minutes")
+    staff_ready: bool | None = Field(None, description="CT staff on site (false: called in for an emergency)")
+    injector_prime_min: float | None = Field(None, ge=0, le=10, description="contrast injector priming, minutes")
+    max_weight_kg: float | None = Field(None, ge=80, le=350, description="table weight limit")
+    icu_capable: bool | None = Field(None, description="ventilated / ICU patients can be scanned here")
+
+
+class CalibrationImport(Strict):
+    """Past CT room times exported by the department (CSV text, no identifiers)."""
+
+    csv: str = Field(min_length=10, max_length=2_000_000, description="CSV with date, protocol, contrast, "
+                                                                      "room_minutes (optional: time, machine, category, mobility, weight_kg)")
+    note: str | None = Field(None, max_length=300, description="where the data came from, e.g. 'RIS export Oct–Nov'")
+
+
 class TrafficReport(Strict):
     delay_min: float = Field(gt=0, le=90)
 

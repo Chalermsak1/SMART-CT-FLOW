@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import PlainTextResponse
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
@@ -22,7 +23,8 @@ from app.core.errors import NotFound, ValidationFailed
 from app.core.permissions import Perm
 from app.database.session import get_db
 from app.models import ExaminationOrder, ModelVersion, TransferCase, User
-from app.schemas.requests import DurationRequest, EtaRequest, TrainRequest
+from app.schemas.requests import CalibrationImport, DurationRequest, EtaRequest, TrainRequest
+from app.services import local_calibration as LC
 from app.services import transfers as T
 from app.services.audit import audit
 from app.services.clock import sim_now
@@ -204,3 +206,49 @@ def accuracy_ep(db: Session = Depends(get_db), _: User = Depends(require(Perm.RE
     out["synthetic_holdout"] = {"baseline": evaluate(BaselineDurationModel().predict, xs, ys),
                                 "active": evaluate(registry.predict, xs, ys), "active_model": _active_label()}
     return out
+
+
+# --- Tune predictions with the department's own past room times --------------------------------------------------
+CSV_HEADERS = {"content-disposition": "attachment; filename=ct_room_times.csv"}
+
+
+@router.get("/calibration-import/template", response_class=PlainTextResponse,
+            summary="CSV layout for past room times (no identifiers)")
+def calibration_template(_: User = Depends(require(Perm.READ_OPERATIONS))) -> PlainTextResponse:
+    return PlainTextResponse(LC.TEMPLATE, media_type="text/csv", headers=CSV_HEADERS)
+
+
+@router.get("/calibration-import/sample", response_class=PlainTextResponse,
+            summary="A synthetic example export (made-up department, no real patients)")
+def calibration_sample(rows: int = Query(400, ge=LC.MIN_ROWS, le=2000), seed: int = Query(11, ge=0, le=10_000),
+                       _: User = Depends(require(Perm.READ_OPERATIONS))) -> PlainTextResponse:
+    return PlainTextResponse(LC.sample_csv(rows, seed), media_type="text/csv",
+                             headers={"content-disposition": "attachment; filename=ct_room_times_synthetic.csv"})
+
+
+@router.post("/calibration-import/preview", summary="Fit on the earlier 70%, check on the later 30% (nothing saved)")
+def calibration_preview(body: CalibrationImport, _: User = Depends(require(Perm.RUN_ANALYTICS))) -> dict:
+    return LC.preview(body.csv)
+
+
+@router.post("/calibration-import/apply", status_code=201,
+             summary="Apply the fit as the starting point of the live baseline calibration")
+def calibration_apply(body: CalibrationImport, db: Session = Depends(get_db),
+                      user: User = Depends(require(Perm.TRAIN_MODELS))) -> dict:
+    with ops_write():
+        out = LC.apply(db, body.csv, user=user, note=body.note)
+        db.commit()
+        return out
+
+
+@router.get("/calibration-import", summary="The applied import, if any")
+def calibration_active(db: Session = Depends(get_db), _: User = Depends(require(Perm.READ_OPERATIONS))) -> dict | None:
+    return LC.summary(LC.active(db))
+
+
+@router.delete("/calibration-import/active", summary="Stop using the applied import (live calibration only)")
+def calibration_remove(db: Session = Depends(get_db), user: User = Depends(require(Perm.TRAIN_MODELS))) -> dict:
+    with ops_write():
+        removed = LC.remove(db, user=user)
+        db.commit()
+        return {"removed": removed, "calibration": registry.baseline.calibration}

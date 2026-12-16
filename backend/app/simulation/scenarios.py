@@ -26,6 +26,7 @@ from app.models import (
 from app.scheduler.heuristic import pack_day
 from app.scheduler.state import OpsState, machine_specs
 from app.scheduler.types import Job, JobDuration, MachineState
+from app.services import department as D
 from app.services import transfers as T
 from app.services.clock import SimNow
 from app.services.intake import attach_truth, create_exam, create_patient, next_code
@@ -226,14 +227,16 @@ def reset_day(db: Session, *, scenario: str = "normal", seed: int | None = None,
         refresh_estimates(exam, pat)
     db.flush()
 
-    # Baseline (booking) plan: predicted-duration packing across both lanes, then human approval.
+    # Baseline (booking) plan: predicted-duration packing across both lanes from the department's opening hour,
+    # aiming to finish half an hour before closing (settings), then human approval.
+    hours = D.get(db)
+    opening, target_end = hours.opening_min, hours.closing_min - 30.0
     specs = machine_specs(db)
-    machines = {m: MachineState(spec=sp, available_at=C.OPERATING_START_MIN, available_p90=C.OPERATING_START_MIN)
-                for m, sp in specs.items()}
+    machines = {m: MachineState(spec=sp, available_at=opening, available_p90=opening) for m, sp in specs.items()}
     jobs = []
     for exam, ex in exams:
         pat = exam.patient
-        release = float(C.OPERATING_START_MIN)
+        release = float(opening)
         if ex.transfer:
             tr = db.scalars(select(TransferCase).where(TransferCase.exam_id == exam.id)).first()
             release = max(release, now.minutes(tr.predicted_ct_ready_at) + 3.0)
@@ -248,9 +251,10 @@ def reset_day(db: Session, *, scenario: str = "normal", seed: int | None = None,
                         priority=exam.priority, category=pat.category, mobility=pat.mobility, isolation=pat.isolation,
                         weight_kg=pat.weight_kg, release=release, durations=durs,
                         preferred_machine=C.lane_machine(exam.preferred_lane)))
-    sol, slack = pack_day(jobs, machines, C.OPERATING_START_MIN)  # planned room time = P50 x slack
+    sol, slack = pack_day(jobs, machines, opening, target_end=target_end)  # planned room time = P50 x slack
     sol.status = "BASELINE_GREEDY"
-    state = OpsState(now=now, machines=machines, jobs=jobs, exams={e.id: e for e, _ in exams}, specs=specs)
+    state = OpsState(now=now, machines=machines, jobs=jobs, exams={e.id: e for e, _ in exams}, specs=specs,
+                     op_start=opening, op_end=hours.closing_min)
     plan = S.create_plan(db, state=state, sol=sol, kind="baseline", user=radtech,
                          reason=f"Baseline booking plan — {n} synthetic patients, predicted-duration packing "
                                 f"(P50 x {slack:.2f})")

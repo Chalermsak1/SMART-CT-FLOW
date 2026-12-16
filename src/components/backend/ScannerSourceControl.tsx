@@ -1,9 +1,10 @@
-import { CircleAlert, RadioTower, Undo2 } from 'lucide-react';
+import { CircleAlert, DoorOpen, RadioTower, Undo2 } from 'lucide-react';
 import { useState } from 'react';
 import { ApiError, api } from '../../api/client';
 import type { DicomGatewayInfo, MachineSnapshot } from '../../api/types';
 import { useBackend } from '../../hooks/useBackend';
 import { useToast } from '../../hooks/useToast';
+import { clock } from '../../lib/format';
 import { Badge, Button } from '../layout/primitives';
 
 type Room = Pick<MachineSnapshot, 'id' | 'scanner'>;
@@ -18,6 +19,11 @@ export function ScannerBadges({ m, dicom }: { m: Room; dicom?: DicomGatewayInfo 
       <Badge tone="primary" icon={RadioTower} title={`Room in, scan start and scan end come from ${sc.ae_title}'s DICOM reports (MPPS); its console reads the approved schedule (Modality Worklist)`}>
         Scanner-driven · {sc.ae_title}
       </Badge>
+      {sc.overdue_min != null && (
+        <Badge tone="warning" icon={CircleAlert} title="The scanner has not reported the end of the procedure long after it was expected">
+          Scanner overdue
+        </Badge>
+      )}
       {sc.unscheduled_in_progress && (
         <Badge tone="warning" icon={CircleAlert} title="The scanner reports a procedure that matches no order. The room counts as busy until the scanner reports it ended.">
           Unscheduled scan
@@ -88,6 +94,85 @@ export function ScannerSourceControl({ m, dicom }: { m: Room; dicom?: DicomGatew
             <Button size="sm" variant="primary" onClick={() => void send('modality')} disabled={busy}>
               Hand {m.id} to its scanner
             </Button>
+          </div>
+        </div>
+      )}
+      {err && (
+        <p role="alert" className="mt-1.5 text-[12px] font-medium text-red-700">
+          {err}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Room free: the scanner started a procedure and never reported its end (lost MPPS COMPLETED, an unscheduled
+ * procedure). Everyone sees the overdue warning; radiographers and admins can release the room, recording whether
+ * the patient was scanned. The room time is then not measured, so it does not feed the predictions.
+ */
+export function RoomFreeControl({ m }: { m: Room }) {
+  const be = useBackend();
+  const toast = useToast();
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const sc = m.scanner;
+  const rel = sc?.progress_source === 'modality' ? sc.release : null;
+  if (!sc || !rel) return null;
+  const canRelease = be.can('machines:write');
+  const what = rel.kind === 'session' ? `${rel.pseudo_id}'s scan` : 'an unscheduled procedure';
+
+  const send = async (outcome: 'scanned' | 'not_scanned') => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const out = await api.releaseRoom(m.id, rel.exam_id, outcome);
+      toast.push({ tone: 'success', title: `${m.id} is free`, message: `${out.released}. The room time is not measured, so it does not feed the predictions.` });
+      setOpen(false);
+      await be.refresh();
+    } catch (e) {
+      setErr(errText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="mt-2">
+      {sc.overdue_min != null && (
+        <p role="status" className="rounded-xl bg-amber-50 px-3 py-2 text-[12px] text-amber-900">
+          {sc.ae_title} has not reported the end of {what} (started {clock(rel.since)}, {Math.round(sc.overdue_min)} min past the expected end). The room stays busy in the plan until it does{canRelease ? ', or until you release it' : ''}.
+        </p>
+      )}
+      {canRelease && !open && (
+        <Button size="sm" variant="ghost" icon={DoorOpen} className="mt-1" onClick={() => setOpen(true)} ariaLabel={`Room free on ${m.id}`}>
+          Room free
+        </Button>
+      )}
+      {canRelease && open && (
+        <div className="mt-1 rounded-xl bg-canvas p-3">
+          <p className="text-[12px] text-ink-2">
+            Release {m.id} although {sc.ae_title} has not reported the end of {what}. The scanner's report is kept as it is; a late report changes nothing.
+          </p>
+          <div className="mt-2 flex flex-wrap justify-end gap-1.5">
+            <Button size="sm" variant="ghost" onClick={() => setOpen(false)} disabled={busy}>
+              Cancel
+            </Button>
+            {rel.kind === 'session' ? (
+              <>
+                <Button size="sm" variant="secondary" onClick={() => void send('not_scanned')} disabled={busy}>
+                  Left unscanned — back to the queue
+                </Button>
+                <Button size="sm" variant="primary" onClick={() => void send('scanned')} disabled={busy}>
+                  Scan done — room free
+                </Button>
+              </>
+            ) : (
+              <Button size="sm" variant="primary" onClick={() => void send('scanned')} disabled={busy}>
+                Procedure ended — room free
+              </Button>
+            )}
           </div>
         </div>
       )}

@@ -6,8 +6,9 @@ import numpy as np
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from app.core import catalog as C
+from app.core.timeutil import clock
 from app.models import EmergencyCase, ExaminationOrder
+from app.services import department as D
 from app.services.clock import SimNow
 
 STAGES = [
@@ -101,17 +102,19 @@ def kpis(db: Session, now: SimNow, exams: list[ExaminationOrder] | None = None) 
     em_cases = list(db.scalars(select(EmergencyCase).join(ExaminationOrder, ExaminationOrder.id == EmergencyCase.exam_id)
                                .where(ExaminationOrder.service_day == now.day)).all())
     doors = [c.actual_door_to_ct for c in em_cases if c.actual_door_to_ct is not None]
-    span = max(1e-6, t - C.OPERATING_START_MIN)
+    hours_row = D.get(db)
+    opening = hours_row.opening_min  # the department's opening hour (settings)
+    span = max(1e-6, t - opening)
     util = {}
     for m in ("CT-1", "CT-2"):
         busy = 0.0
         for e in exams:
             if e.assigned_machine_id != m or e.room_in_at is None:
                 continue
-            a = max(C.OPERATING_START_MIN, now.minutes(e.room_in_at))
+            a = max(opening, now.minutes(e.room_in_at))
             b = min(t, now.minutes(e.room_out_at)) if e.room_out_at else t
             busy += max(0.0, b - a)
-        util[m] = round(min(1.0, busy / span), 4) if t > C.OPERATING_START_MIN else 0.0
+        util[m] = round(min(1.0, busy / span), 4) if t > opening else 0.0
     pm = process_mining(exams, now, window_min=120.0)
     hours = max(1e-6, span / 60)
     targets = emergency_targets(db, em_cases)
@@ -127,7 +130,8 @@ def kpis(db: Session, now: SimNow, exams: list[ExaminationOrder] | None = None) 
         "p90_wait_min": round(float(np.percentile(waits, 90)), 2) if waits else 0.0,
         "avg_door_to_ct_min": round(float(np.mean(doors)), 2) if doors else None,
         "utilization": util,
-        "throughput_per_hour": round(sum(1 for e in exams if e.status == "completed") / hours, 2) if t > C.OPERATING_START_MIN else 0.0,
+        "throughput_per_hour": round(sum(1 for e in exams if e.status == "completed") / hours, 2) if t > opening else 0.0,
+        "operating": {"opening": clock(opening), "closing": clock(hours_row.closing_min)},
         "bottleneck": next(({"stage": s["id"], "label": s["label"], "mean": s["mean"], "p90": s["p90"], "target": s["target"],
                              "score": s["score"]} for s in pm["stages"] if s["bottleneck"]), None),
         "targets": targets,
@@ -137,8 +141,6 @@ def kpis(db: Session, now: SimNow, exams: list[ExaminationOrder] | None = None) 
 def emergency_targets(db: Session, em_cases: list[EmergencyCase]) -> dict:
     """Today's emergencies against the department's targets (door-to-CT, CT within the service window) and how many
     were announced before arrival. Stood-down pre-alerts are not counted."""
-    from app.services import department as D
-
     st = D.get(db)
     cases = [c for c in em_cases if c.status != "cancelled"]
     scanned = sorted(c.actual_door_to_ct for c in cases if c.actual_door_to_ct is not None)

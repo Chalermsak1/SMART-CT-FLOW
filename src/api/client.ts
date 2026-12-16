@@ -5,6 +5,10 @@ import type {
   AuthUser,
   BenefitStudy,
   DepartmentSettings,
+  CalibrationImportSummary,
+  CalibrationReport,
+  MachineInfo,
+  MachineSettings,
   DurationPrediction,
   EmergencyArrival,
   EmergencyCaseResponse,
@@ -64,13 +68,15 @@ interface RequestOptions {
   idempotencyKey?: string;
   timeoutMs?: number;
   signal?: AbortSignal;
+  /** Return the body as text (e.g. CSV) instead of parsing JSON; errors are still read as JSON. */
+  text?: boolean;
 }
 
 export async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
   const ctrl = new AbortController();
   const timer = window.setTimeout(() => ctrl.abort(new DOMException('Request timed out', 'TimeoutError')), opts.timeoutMs ?? 20_000);
   opts.signal?.addEventListener('abort', () => ctrl.abort(opts.signal?.reason));
-  const headers: Record<string, string> = { Accept: 'application/json' };
+  const headers: Record<string, string> = { Accept: opts.text ? 'text/csv, application/json' : 'application/json' };
   if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
   if (token) headers.Authorization = `Bearer ${token}`;
   if (opts.idempotencyKey) headers['Idempotency-Key'] = opts.idempotencyKey;
@@ -89,6 +95,7 @@ export async function request<T>(path: string, opts: RequestOptions = {}): Promi
     window.clearTimeout(timer);
   }
   const text = await res.text();
+  if (res.ok && opts.text) return text as T;
   const data = text ? safeJson(text) : null;
   if (!res.ok) {
     const err = (data as { error?: { code?: string; message?: string; details?: Record<string, unknown> } } | null)?.error;
@@ -135,6 +142,15 @@ export const api = {
     request<EmergencyCaseResponse>(v1(`/emergencies/${id}/readiness/${kind}`), { method: 'POST', body: { action, note }, timeoutMs: 45_000 }),
   emergencyStandDown: (id: number, reason: string) => request<EmergencyCaseResponse>(v1(`/emergencies/${id}/stand-down`), { method: 'POST', body: { reason } }),
   departmentSettings: () => request<DepartmentSettings>(v1('/department/settings')),
+  machines: () => request<MachineInfo[]>(v1('/machines')),
+  calibrationImport: () => request<CalibrationImportSummary | null>(v1('/ai/calibration-import')),
+  calibrationSample: () => request<string>(v1('/ai/calibration-import/sample'), { text: true }),
+  previewCalibrationImport: (csv: string) => request<CalibrationReport>(v1('/ai/calibration-import/preview'), { method: 'POST', body: { csv }, timeoutMs: 60_000 }),
+  applyCalibrationImport: (csv: string, note?: string) =>
+    request<CalibrationReport & { version_id: number; version: string }>(v1('/ai/calibration-import/apply'), { method: 'POST', body: { csv, note: note || undefined }, timeoutMs: 60_000 }),
+  removeCalibrationImport: () => request<{ removed: boolean }>(v1('/ai/calibration-import/active'), { method: 'DELETE' }),
+  updateMachineSettings: (id: string, body: MachineSettings & { expected_row_version: number }) =>
+    request<MachineInfo>(v1(`/machines/${id}/settings`), { method: 'PUT', body }),
   updateDepartmentSettings: (body: Partial<Pick<DepartmentSettings, 'opening_min' | 'closing_min' | 'door_to_ct_target_min' | 'ct_within_target_min'>> & { expected_version?: number }) =>
     request<DepartmentSettings>(v1('/department/settings'), { method: 'PUT', body }),
   approveEmergency: (id: number, expected_active_version: number, key: string, comment?: string) =>
@@ -162,6 +178,9 @@ export const api = {
     request<{ proposed_plan: { version: number } | null }>(v1(`/machines/${id}/status`), { method: 'PUT', body, idempotencyKey: key, timeoutMs: 45_000 }),
   setProgressSource: (id: string, source: 'simulation' | 'modality') =>
     request<{ machine: unknown }>(v1(`/machines/${id}/progress-source`), { method: 'PUT', body: { source } }),
+  /** Room free: the scanner never reported the end; `exam_id` is who the room showed (null: unscheduled). */
+  releaseRoom: (id: string, exam_id: number | null, outcome: 'scanned' | 'not_scanned') =>
+    request<{ released: string }>(v1(`/machines/${id}/release`), { method: 'POST', body: { exam_id, outcome } }),
   acceptTransfer: (id: number) => request<unknown>(v1(`/transfers/${id}/accept`), { method: 'POST', timeoutMs: 45_000 }),
   departTransfer: (id: number) => request<unknown>(v1(`/transfers/${id}/depart`), { method: 'POST' }),
   reportTraffic: (id: number, delay_min: number) => request<unknown>(v1(`/transfers/${id}/traffic`), { method: 'POST', body: { delay_min } }),

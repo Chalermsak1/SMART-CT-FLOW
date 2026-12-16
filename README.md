@@ -94,11 +94,13 @@ deployment).
 | Sign-in dialog, role badge, sign-out | `POST /api/v1/auth/login`, `GET /auth/me`; token kept in `sessionStorage` |
 | Live view: machine cards, queues, P50/P90 countdowns, KPIs, prep bays | `GET /queue/snapshot` + `snapshot` pushes on `/ws/operations` |
 | Connection pill (Live / Reconnecting / Polling) | `/ws/operations`: the client sends `{"type":"auth","token":…}` as its first message (a token in the URL is refused with close code 4400, missing/invalid auth closes with 4401); exponential back-off + jitter; REST polling every 5 s while the socket is down; last state kept with a banner |
-| Inject Emergency → routing preview | `POST /emergencies/what-if` (CP-SAT dry run per scanner, nothing saved) |
+| Inject Emergency → routing preview | `POST /emergencies/what-if` (CP-SAT dry run per scanner, nothing saved); *Pre-alert (on the way)* with an expected arrival, the alert's source and what is known of CT readiness |
+| Emergency board + target strip | today's emergencies (`emergencies` and `kpis.targets` in the snapshot): held room and ETA countdown, CT-readiness checklist (**Done**, radiologist **Waive** of the eGFR wait), **Arrived**, **ETA +5 min**, **Stand down** (`POST /emergencies/{id}/arrived`, `/eta`, `/readiness/{kind}`, `/stand-down`); door-to-CT against the department's target |
 | Propose Re-Route → Approve & Commit / Reject | `POST /emergencies` (proposal) → `POST /emergencies/{id}/approve` with `expected_active_version` + `Idempotency-Key` |
 | Schedule Approvals panel | pending versions from the snapshot; review (`GET /scheduler/plans/{id}`), approve, reject, re-optimize, re-preview a refused emergency proposal |
 | Version history & rollback | `GET /scheduler/plans`; **Restore** a superseded version as a new version with a reason (`POST /scheduler/plans/{id}/rollback`, `scheduler:approve`) |
 | Machine card: Report downtime / Mark available | `PUT /machines/{id}/status` with the machine row version; returns the downtime re-plan, which still needs approval (`machines:write`) |
+| Machine card: *Scanner overdue* / **Room free** | a scanner-driven room whose scanner never reported the end: `scanner.release` / `overdue_min` in the snapshot; `POST /machines/{id}/release` (scanned, or left unscanned → back to the queue; `machines:write`) |
 | Queue priority chip (P1–P3) | `PUT /examinations/{id}/priority` with an audited reason (`exams:priority`, radiologist); applies at the next approved re-plan |
 | Transfer cards + route map | transfers in the snapshot (simulated ambulance position, ETA band, predicted CT-ready); **New referral** (`POST /transfers`, hospitals from `GET /transfers/hospitals`), accept, patient ready, ambulance departed, report traffic delay (`transfers:write`) |
 | Event log | operational events (`events` in the snapshot + `event` pushes) |
@@ -106,6 +108,7 @@ deployment).
 | Digital Twin → *Server validation* | `POST /analytics/simulate` (independent Python DES, traditional vs. smart) |
 | Digital Twin → *Measured benefit* | `GET /analytics/benefit` (stored 200-day study: smart vs a strong and a typical traditional department per scenario, 95% intervals, single days, prediction coverage, sensitivity) and `POST /analytics/benefit/run` (fresh seeds, `analytics:run`) |
 | Digital Twin → *Shadow Mode* | `POST /shadow/run` (live snapshot: current schedule vs. AI plan by strategy; full-day replay: traditional vs. smart) and `GET /shadow/results`; marked *Not committed*, active version shown unchanged |
+| AI Predictor → *Fit to your hospital* | opening hours and emergency targets (`GET`/`PUT /department/settings`, `department:settings`); each room's ED transport time, staff on site, injector priming, weight limit, ICU (`GET /machines`, `PUT /machines/{id}/settings`, `machines:write`); **Tune predictions with your own room times**: a CSV of past room times without identifiers, checked on its later 30% (`POST /ai/calibration-import/preview`, `analytics:run`) and applied as the starting point of live recalibration (`/apply`, `DELETE /active`, `ai:train`) |
 | AI Predictor → *Live operations models* | `POST /ai/predict/duration`, `GET /ai/forecast/emergencies`, `GET /analytics/process-mining`, `GET /ai/accuracy` (live P80/P90 coverage against the 80/90% targets and how the active model is calibrated) |
 
 Buttons a role may not use are disabled with an explanation; the server enforces the same RBAC
@@ -142,8 +145,19 @@ Buttons a role may not use are disabled with an explanation; the server enforces
   Modality Performed Procedure Step (N-CREATE / N-SET). Any room can be handed from the simulation to its
   scanner: the console's worklist is the approved schedule only, and MPPS IN PROGRESS / COMPLETED /
   DISCONTINUED drive the room, with the active scan locked like any other. Unscheduled scans keep the room busy
-  and alert staff; discontinued scans go back to staff. Tested with dcm4che, dcmtk and pynetdicom, not with a
+  and alert staff; discontinued scans go back to staff; a scan whose end never comes is flagged and staff release
+  the room with **Room free** (its room time is then not used for calibration). Tested with dcm4che, dcmtk and pynetdicom, not with a
   real scanner. See [`docs/DICOM.md`](docs/DICOM.md).
+- **Fitting to a hospital.** Pre-arrival alerts from an ambulance crew or a referring hospital: routing for the
+  expected arrival, the room held only after approval, staff called in during the journey, a briefing to the CT
+  team, ETA updates, arrival and stand-down. A CT-readiness checklist per emergency (contrast screen, kidney
+  function where the pathway waits for it, IV line) whose open items delay the release in routing and planning.
+  An emergency board with today's door-to-CT against the department's targets. Opening hours that drive the
+  planner's overtime, the utilisation KPI and the day's booking; each room's local facts (ED transport time,
+  staff on site, injector, weight limit, ICU). An import of the department's own past room times (CSV, identifier
+  columns refused, only aggregates kept) that is fitted on the earlier 70%, checked on the later 30% and, once an
+  authorised user applies it, becomes the starting point of live recalibration. All versioned and audited. See
+  [`docs/HOSPITAL_FIT.md`](docs/HOSPITAL_FIT.md).
 - **Benefit evaluation.** Smart vs two traditional baselines (a typical department, and a strong one credited with
   every process change that needs no software: prep bay, an idle room helping, pre-alerted emergencies sent straight
   to CT, transfers registered from the referral call) on the same synthetic patients, 200 days per scenario (normal,
@@ -153,7 +167,7 @@ Buttons a role may not use are disabled with an explanation; the server enforces
   See [`docs/BENEFIT.md`](docs/BENEFIT.md).
 - **Shadow Mode.** Runs the optimiser or a full-day replay beside operations on a read-only session guard
   (any write raises); compares outcomes; never commits a schedule.
-- **Platform.** 85 REST operations under `/api/v1`, 9 FHIR R4 operations and `/health`; WebSocket
+- **Platform.** 99 REST operations under `/api/v1`, 9 FHIR R4 operations and `/health`; WebSocket
   `/ws/operations` (JWT in the first message — never in the URL, topics, ping/pong), JWT + 7-role RBAC, audit trail (incl. denied attempts),
   idempotency keys, login rate limiting, request IDs, security headers, Alembic migrations
   (PostgreSQL; SQLite fallback), Redis pub/sub fan-out when configured (with per-process client presence,
@@ -172,6 +186,7 @@ Buttons a role may not use are disabled with an explanation; the server enforces
 | `multi_emergency` | stroke, trauma and PE within 7 minutes (each needs approval) |
 | `delayed_transfer` | ambulance hits an 18-min traffic hold; ETA, CT-ready and notifications update |
 | `machine_downtime` | CT-1 down ~40 min; downtime re-plan proposed for approval |
+| `prealert` | an ambulance announces a suspected stroke 15 min ahead; the IV line is still needed on arrival |
 | `shadow` | normal day for Shadow Mode comparisons |
 
 ```bash
@@ -181,6 +196,7 @@ python scripts/run_scenarios.py multi_emergency --approve-after 3
 python scripts/seed.py --scenario high_volume      # seed the configured database
 python scripts/train_models.py --samples 6000      # train + evaluate the quantile model (add --activate)
 python scripts/benefit_study.py                    # smart vs traditional, 200 days per scenario (docs/BENEFIT.md)
+python scripts/prealert_effect.py --seeds 20       # what a pre-alert changes, paired days (docs/HOSPITAL_FIT.md)
 python scripts/load_test.py --api http://localhost:18101 --api http://localhost:18102 --clients 200  # multi-process
 ```
 
@@ -211,13 +227,16 @@ Covers queue allocation, Case 1 / Case 2 routing, CP-SAT vs. greedy under short 
 protection, immutable versions / approval / rollback / idempotency, re-planning of emergency and transfer
 proposals invalidated by another approval, RBAC and API security, predictions and calibration, notifications + WebSocket, FHIR, Shadow
 Mode isolation (table fingerprints unchanged), transfers, scenarios, 95 / 120 / 200-patient scale runs, the
-DICOM worklist / MPPS workflow (including real DICOM associations over TCP), schema upgrades of an existing
+DICOM worklist / MPPS workflow (including real DICOM associations over TCP) and Room free, pre-arrival alerts
+(routing for the arrival, room hold, readiness, ETA, stand-down, targets), department hours and room settings,
+the room-time import (identifier refusal, later-data check, live recalibration from it), schema upgrades of an existing
 database (and, with `SMARTCT_TEST_POSTGRES_URL` pointing at a disposable PostgreSQL, the migrations on an empty
 one), and the benefit study (baselines, CT downtime, prediction error, coverage, interval statistics, and that the
 stored study still matches the code).
 
 Frontend: `npm test` (Vitest + Testing Library: WebSocket client, approval/rollback, Shadow Mode,
-downtime, priority and transfer controls, accuracy card, tab loading, chart data vs. simulation),
+downtime, priority and transfer controls, accuracy card, emergency board, Room free, Fit to your hospital,
+tab loading, chart data vs. simulation),
 `npm run lint && npm run build`.
 
 Browser end-to-end checks (headless Chromium through `playwright-core`; install it once with
@@ -225,7 +244,7 @@ Browser end-to-end checks (headless Chromium through `playwright-core`; install 
 
 | Script | Checks |
 |---|---|
-| `npm run e2e:backend` | sign-in, live data, emergency propose → approve across roles, clinical priority, downtime re-plan, rollback, notifications, Shadow Mode, benefit study (intervals, coverage, live re-run), transfer referral workflow, predictor panels, optional server restart → reconnection (`E2E_STOP_CMD` / `E2E_START_CMD`), offline fallback |
+| `npm run e2e:backend` | sign-in, live data, emergency propose → approve across roles, pre-alert → held room → readiness → stand-down, clinical priority, downtime re-plan, rollback, notifications, Shadow Mode, benefit study (intervals, coverage, live re-run), transfer referral workflow, predictor panels, room settings and the room-time import check, optional server restart → reconnection (`E2E_STOP_CMD` / `E2E_START_CMD`), offline fallback |
 | `npm run e2e:a11y` | axe-core WCAG 2.0–2.2 A/AA rules on the sign-in dialog and every view, server mode and offline demo |
 | `npm run e2e:demo` | the 14 frontend acceptance checks in the offline demo |
 
@@ -260,6 +279,13 @@ environment), `SMARTCT_DICOM_ENABLED` / `_PORT` / `_AE_TITLE` / `_ALLOWED_AETS` 
   reverses if real durations run 20% longer than predicted. An earlier version of the study overstated the
   emergency gain as about 10 minutes (corrected 16 Dec 2026; see the note in `docs/BENEFIT.md`). The simulation
   plans with the uncalibrated baseline model, whose P80/P90 ranges held 69% / 84% of the time.
+- Pre-alerts are typed in by staff: no ambulance, GPS or EMS system is connected, and the ETA error is synthetic.
+  In the live simulation a pre-alert alone shortened door-to-CT by a median 0.4 min (better on 11 of 18 paired
+  days, once 6 min worse); with the IV line and screen done before arrival by 8.4 min, a gain that comes mostly from
+  that process change rather than the software (`docs/HOSPITAL_FIT.md`). Which pathways wait for kidney function is
+  a demonstration protocol setting. Opening hours do not change the benefit study or the synthetic arrival windows,
+  and the department has exactly two CT rooms: rooms cannot be added or removed. The room-time import has been
+  tried only on synthetic exports; it tunes the baseline model, not a trained quantile model.
 - FHIR R4 support is a mock adapter, not a certified interface. Its resources pass the HAPI FHIR R4
   validator with no errors and it accepts Synthea-generated patients, but no real HIS/RIS/PACS, HL7 v2,
   GPS or traffic integration exists.

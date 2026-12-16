@@ -105,7 +105,13 @@ Needs the gateway: start the backend with `SMARTCT_DICOM_ENABLED=true` (details:
 3. Scan 2 is reported DISCONTINUED: the patient returns to the queue and staff get a notification; the
    console rescans or staff cancel. Nothing is cancelled automatically.
 4. `GET /api/v1/dicom/status` (API docs) lists each step and every DICOM message, with patient identity removed.
-5. Press **Return CT-2 to the simulation** to hand the room back (refused while a scan is IN PROGRESS).
+5. **Room free.** Run `python scripts/ct_console_sim.py --ae CT2 --scans 1 --scan-seconds 2 --lose-end 1`: the
+   console starts a scan and never reports its end. Press **+5 min** a few times (or wait): once the scan is 10
+   minutes past its P90, the card shows *Scanner overdue* and staff get a notification. Press **Room free** and
+   choose *Scan done — room free* (or *Left unscanned — back to the queue*). The room is free in the plan; the
+   exam's room time is not recorded, so it does not feed the predictions.
+6. Press **Return CT-2 to the simulation** to hand the room back (refused while a scan is IN PROGRESS and not
+   released).
 
 Say it plainly when presenting: this was tested with the dcm4che, dcmtk and pynetdicom toolkits, not with a
 real scanner.
@@ -126,6 +132,38 @@ real scanner.
 4. **Re-run on 50 new days** (`analytics:run`: radtech, radiologist, analyst) simulates every scenario again on
    fresh seeds in about 4 seconds; **Show the stored 200-day study** goes back. Method and full results:
    [BENEFIT.md](BENEFIT.md).
+
+### K. Pre-alert, CT readiness and the emergency board
+1. Choose the **prealert** scenario in the Live toolbar and **Reset** (or, as `er.staff`, **Inject Emergency** →
+   *Pre-alert (on the way)*, ETA 20 min, *Ambulance (1669)*, untick *IV line in place*). The proposal is routed
+   for the expected arrival and lists the open readiness items.
+2. As `radiologist` or `radtech`, approve it: the toast says the room is *held for arrival ~HH:MM* and the CT
+   team gets a briefing notification. On the **Emergency board** the case shows *Pre-alert · ambulance*,
+   *room held*, the ETA countdown and its checklist.
+3. Press **Done** on *IV line* (the crew placed it on the way): the predicted door-to-CT drops. For a pulmonary
+   embolism, whose pathway waits for kidney function, a `radiologist` can **Waive** that wait with a reason.
+4. **ETA +5 min** moves the arrival; **Arrived** starts the door-to-CT clock (the simulation also brings the
+   patient, a little early or late). **Stand down** with a reason releases the room.
+5. The target strip above the board counts today's door-to-CT against the target (25 min by default) and flags
+   waiting cases predicted to miss it.
+
+Say it plainly: nothing is connected to an ambulance or EMS system; in the simulation a pre-alert alone gains
+little, and doing the readiness work before arrival gains most (`docs/HOSPITAL_FIT.md`, section 8).
+
+### L. Fit to your hospital
+1. Open **AI Predictor** and scroll to **Fit to your hospital**. As `radiologist`, set *Closes* to 16:00 and save;
+   **Re-optimize** in Schedule Approvals now counts work after 16:00 as overtime, and **Reset** books the new day
+   aiming to end by 15:30. Set it back to 20:00 afterwards.
+2. As `radtech`, untick *CT staff on site* for CT-2 and save: an emergency's routing preview now adds the 3-minute
+   call-in for CT-2. Hours and targets are read-only for this role.
+3. Every change is versioned (two people saving at once: the second is refused and reloads) and audited
+   (`GET /api/v1/audit?action=machine.settings` or `department.settings`).
+4. **Tune predictions with your own room times.** As `analyst`, press **Use the synthetic example** (or choose a
+   CSV export): the card shows how many rows were used, the fit on the earlier 70% and the check on the later 30%
+   (typical error, bias, P80/P90 coverage, today's model vs with your data). **Apply to predictions** makes it the
+   starting point of live recalibration; **Stop using it** removes it. A file with an HN or name column is
+   refused. Say it plainly: the example is a made-up department, and in the demo the simulated patients do not
+   follow it.
 
 ## 3. Automated checks
 

@@ -37,6 +37,7 @@ from app.scheduler.state import ed_readiness_min, machine_specs
 from app.services import transfers as T
 from app.services.clock import SimNow
 from app.services.events import emit, log_event
+from app.services.modality import flag_overdue
 from app.services.notifications import dispatch_pending, notify
 from app.services.predictions import emergency_types, iv_in_room_required, predict_exam, record
 from app.services.queue import project_queue, snapshot
@@ -167,6 +168,8 @@ class Engine:
         ets = emergency_types(db, [e.id for e in exams if e.is_emergency])
         for mid in sorted(machines):
             self._machine(db, ctx, st, machines[mid], sessions.get(mid), queue, by_id, ets, now, t0, t1)
+            if machines[mid].progress_source == "modality":
+                flag_overdue(db, machines[mid], SimNow(now.day, t1))
 
     def _prep(self, db: Session, ctx: StepContext, exams, now: SimNow, t0: float, t1: float) -> None:  # noqa: ANN001
         bays: dict[int, float] = {i: t0 for i in range(1, C.PREP_BAY_COUNT + 1)}
@@ -352,6 +355,12 @@ class Engine:
                 ready.append((max(tau, r), 0 if ex.is_emergency else 1, ex.priority, q.position, q))
         if not ready:
             return None
+        # An approved emergency that is ready within this step goes first, even if a routine patient was ready a
+        # few seconds earlier in the step: the room was being held for it, and it starts when it is ready.
+        ems = [r for r in ready if r[1] == 0]
+        if ems:
+            best = min(ems, key=lambda r: (r[0], r[2], r[3]))
+            return best[4], best[0]
         earliest = min(r[0] for r in ready)
         now_ready = [r for r in ready if r[0] <= earliest + 1e-9]
         best = min(now_ready, key=lambda r: (r[1], r[2], r[3]))

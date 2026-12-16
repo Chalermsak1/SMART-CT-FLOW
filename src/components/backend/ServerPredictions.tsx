@@ -6,6 +6,7 @@ import { useBackend } from '../../hooks/useBackend';
 import { cn, fixed } from '../../lib/format';
 import { Badge, Card, CardHeader, Segmented, Toggle } from '../layout/primitives';
 import { AccuracyCard } from './AccuracyCard';
+import { HospitalFitPanel } from './HospitalFitPanel';
 
 
 const PHASE_TONE: Record<string, string> = { pre_scan: 'bg-teal', scan: 'bg-primary', turnover: 'bg-slate-400' };
@@ -164,6 +165,7 @@ export function ServerPredictions() {
           </div>
         </div>
       </div>
+      <HospitalFitPanel />
     </div>
   );
 }

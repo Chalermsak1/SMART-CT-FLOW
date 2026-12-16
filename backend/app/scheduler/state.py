@@ -31,6 +31,9 @@ class OpsState:
     exams: dict[int, ExaminationOrder] = field(default_factory=dict)
     locked: list[dict] = field(default_factory=list)
     specs: dict[str, C.MachineSpec] = field(default_factory=dict)
+    # The department's opening hours (settings): work after closing counts as overtime for the planner.
+    op_start: float = float(C.OPERATING_START_MIN)
+    op_end: float = float(C.OPERATING_END_MIN)
 
 
 def machine_specs(db: Session) -> dict[str, C.MachineSpec]:
@@ -122,7 +125,8 @@ def build_state(db: Session, now: SimNow, *, include_exam_ids: set[int] | None =
     machines: dict[str, MachineState] = {}
     active_sessions = {s.machine_id: s for s in db.scalars(select(ScanSession).where(ScanSession.status == "active")).all()}
     unscheduled = {p.machine_id: p for p in db.scalars(select(PerformedProcedureStep).where(
-        PerformedProcedureStep.status == "IN PROGRESS", PerformedProcedureStep.unscheduled.is_(True))).all()}
+        PerformedProcedureStep.status == "IN PROGRESS", PerformedProcedureStep.unscheduled.is_(True),
+        PerformedProcedureStep.released_at.is_(None))).all()}
     last_done: dict[str, ExaminationOrder] = {}
     for e in exams:
         if e.room_out_at is not None and e.assigned_machine_id:
@@ -208,4 +212,8 @@ def build_state(db: Session, now: SimNow, *, include_exam_ids: set[int] | None =
             job.release = min(job.release_by_machine.values())
             job.prior_machine = job.prior_start = None
         jobs.append(job)
-    return OpsState(now=now, machines=machines, jobs=jobs, exams=by_id, locked=locked, specs=specs)
+    from app.services import department as D
+
+    hours = D.get(db)
+    return OpsState(now=now, machines=machines, jobs=jobs, exams=by_id, locked=locked, specs=specs,
+                    op_start=hours.opening_min, op_end=hours.closing_min)

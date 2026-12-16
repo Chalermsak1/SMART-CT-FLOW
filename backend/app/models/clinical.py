@@ -301,3 +301,6 @@ class PerformedProcedureStep(Base):
     ended_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     reported_start: Mapped[str | None] = mapped_column(String(32))
     reported_end: Mapped[str | None] = mapped_column(String(32))
+    # Staff released the room because the scanner never reported the end ("Room free"); the reported status is kept.
+    released_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    released_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))

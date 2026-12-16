@@ -6,7 +6,7 @@ import { CLASS_TONE, MOBILITY_LABEL, clock, cn, countdown, fixed, pct } from '..
 import { Badge, Card, Progress, StatusDot } from '../layout/primitives';
 import { MachineStatusControl } from './MachineStatusControl';
 import { PriorityControl } from './PriorityControl';
-import { ScannerBadges, ScannerSourceControl } from './ScannerSourceControl';
+import { RoomFreeControl, ScannerBadges, ScannerSourceControl } from './ScannerSourceControl';
 
 const MOBILITY_ICON: Record<ApiMobility, LucideIcon> = { ambulatory: Footprints, wheelchair: Accessibility, stretcher: BedSingle, icu: HeartPulse };
 
@@ -161,6 +161,7 @@ export function BackendMachineCard({ m, queue, utilization, t, dicom }: { m: Mac
       </div>
       <MachineStatusControl m={m} />
       <ScannerSourceControl m={m} dicom={dicom} />
+      <RoomFreeControl m={m} />
 
       <div className={cn('mt-3 rounded-2xl p-4', cur ? (isEmergency ? 'bg-red-50/70' : 'bg-canvas') : 'bg-canvas/60')}>
         {cur ? (

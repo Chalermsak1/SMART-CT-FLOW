@@ -62,3 +62,34 @@ def set_status(db: Session, *, machine_id: str, status: str, reason: str | None,
               detail={"status": status, "reason": reason, "expected_minutes": expected_minutes})
     emit(db, {"type": "machine.status", "data": {"id": machine_id, "status": m.status, "down_reason": m.down_reason}})
     return m, plan
+
+
+ROOM_SETTINGS = ("transport_from_ed_min", "staff_ready", "injector_prime_min", "max_weight_kg", "icu_capable")
+ROOM_LABEL = {"transport_from_ed_min": "ED transport (min)", "staff_ready": "staff on site",
+              "injector_prime_min": "injector priming (min)", "max_weight_kg": "weight limit (kg)",
+              "icu_capable": "ICU-capable"}
+
+
+def update_settings(db: Session, *, machine_id: str, changes: dict, expected_row_version: int, user: User,
+                    now: SimNow) -> CTMachine:
+    """Change a room's local facts (versioned, audited). Routing and planning read them from the next analysis on;
+    the active schedule is not changed (re-optimise to apply them to it)."""
+    m = db.get(CTMachine, machine_id)
+    if m is None:
+        raise NotFound(f"machine {machine_id} not found")
+    if expected_row_version != m.row_version:
+        raise StaleSchedule(f"{machine_id} was modified concurrently (version {m.row_version}); reload and retry")
+    diff = {k: (getattr(m, k), v) for k, v in changes.items() if k in ROOM_SETTINGS and v is not None
+            and getattr(m, k) != v}
+    if not diff:
+        return m
+    for k, (_, v) in diff.items():
+        setattr(m, k, v)
+    m.row_version += 1
+    summary = ", ".join(f"{ROOM_LABEL[k]} {old} → {new}" for k, (old, new) in diff.items())
+    log_event(db, day=now.day, sim_at=now.utc, kind="machine.settings", category="machine", machine_id=m.id,
+              message=f"{m.id} settings changed by {user.role.replace('_', ' ')}: {summary}")
+    audit(db, user=user, action="machine.settings", entity_type="machine", entity_id=m.id,
+          detail={k: {"from": old, "to": new} for k, (old, new) in diff.items()})
+    db.flush()
+    return m

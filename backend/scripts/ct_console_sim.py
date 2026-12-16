@@ -3,7 +3,8 @@
 It does what a CT console does, over standard DICOM only:
   1. queries the Modality Worklist (C-FIND) for its own station AE title;
   2. picks the next patient (READY first, then ARRIVED, then SCHEDULED) and reports MPPS IN PROGRESS (N-CREATE);
-  3. waits while it "scans", then reports MPPS COMPLETED (N-SET), or DISCONTINUED with --discontinue.
+  3. waits while it "scans", then reports MPPS COMPLETED (N-SET), or DISCONTINUED with --discontinue, or nothing
+     with --lose-end (a lost report: staff release the room with Room free).
 
 This is a stand-in for a real scanner for demos and tests. Synthetic data only; it was not validated on a scanner.
 
@@ -180,6 +181,9 @@ def main() -> int:
     ap.add_argument("--pause", type=float, default=5.0, help="real seconds between patients")
     ap.add_argument("--discontinue", type=int, action="append", default=[], metavar="N",
                     help="report the N-th scan (1-based) as DISCONTINUED instead of COMPLETED; repeatable")
+    ap.add_argument("--lose-end", type=int, action="append", default=[], metavar="N",
+                    help="never report the end of the N-th scan (a lost COMPLETED): the room stays busy until staff "
+                         "press Room free; repeatable")
     a = ap.parse_args()
     if a.switch:
         if not a.api:
@@ -203,6 +207,9 @@ def main() -> int:
         console.report(uid, in_progress(pick, a.ae, datetime.now()), create=True)
         print(f"[{n}] IN PROGRESS  {pick.AccessionNumber} ({pick.PatientID})  MPPS {uid}")
         time.sleep(a.scan_seconds)
+        if n in a.lose_end:
+            print(f"[{n}] (end not reported) {pick.AccessionNumber}: the room stays busy until staff press Room free")
+            return 0  # the console moves on no further: a next IN PROGRESS would close the room by itself
         status = "DISCONTINUED" if n in a.discontinue else "COMPLETED"
         console.report(uid, final(status, pick, datetime.now()), create=False)
         print(f"[{n}] {status:<12} {pick.AccessionNumber}")

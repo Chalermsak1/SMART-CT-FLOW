@@ -29,6 +29,16 @@ Smart CT Flow can hand any room from the simulation to the room's real CT consol
 - **Unscheduled scans** (an IN PROGRESS report that matches no order, e.g. a trauma patient scanned before
   registration) are recorded, keep the room busy for planning (assumed 15 min P50 / 25 min P90 until the scanner
   reports the end) and raise a critical notification to reconcile the patient.
+- **Room free when the end never comes.** If a scanner starts a procedure and never reports its end (a lost
+  COMPLETED, a console restarted mid-scan, an unscheduled procedure left open), the room stays busy in the plan.
+  Once it has run 10 minutes past its P90 room time (25 min for an unscheduled procedure), the room card shows
+  *Scanner overdue* with the patient and start time, and staff get one notification. A radiographer or admin
+  presses **Room free** (`POST /api/v1/machines/{id}/release`, `machines:write`) and says whether the patient was
+  scanned (the exam completes) or left unscanned (back to the queue, as for DISCONTINUED). The request names the
+  patient the room showed and is refused (409) if the room has changed since. The scanner's step keeps the status
+  it reported and is marked released (who, when); a late COMPLETED from the scanner is accepted and changes
+  nothing. Because the real end is unknown, a released exam's room time is **not** recorded: it is left out of
+  calibration, model training and *Prediction accuracy*. The release is audited and logged.
 - **Learning from real durations.** A scanner-driven exam closes its duration prediction like a simulated one,
   so calibration and *Prediction accuracy* include it. Only the scan itself is measured: the room time runs
   from IN PROGRESS (positioning before the console starts the step is not seen) to the estimated room-out, so
@@ -66,7 +76,8 @@ DICOM messages; `GET /api/v1/dicom/worklist?station=CT2` shows exactly what that
 
 `backend/scripts/ct_console_sim.py` behaves like a CT console, over DICOM only: it queries its worklist,
 reports IN PROGRESS for the next patient (READY first, then ARRIVED, then SCHEDULED), waits, and reports
-COMPLETED (or DISCONTINUED with `--discontinue N`).
+COMPLETED (or DISCONTINUED with `--discontinue N`, or nothing with `--lose-end N`: a lost report, for
+**Room free**).
 
 ```bash
 python scripts/ct_console_sim.py --ae CT2 --api http://localhost:8000 --switch --scans 3 --scan-seconds 20
@@ -158,7 +169,9 @@ basic profile) are **removed** before logging, because a console may add a typed
 | `pytest` workflow tests (`test_dicom_workflow.py`): worklist = approved schedule only (an emergency proposal is not listed until approved), room hand-over and permissions, MPPS drives the room, the active scan stays protected in the scheduler, next procedure closes a room in turnover, DIMSE error codes, unscheduled scan keeps the room busy and blocks the hand-back, discontinued scan returns to staff, status API, production allow-list rule | 9 passed |
 | `pytest` network tests (`test_dicom_network.py`): pynetdicom SCU over TCP — C-ECHO, MWL C-FIND, MPPS N-CREATE / N-SET / A710, identity removed from logs, unknown AE rejected, no hand-over without a gateway, unexpected failure answered with 0110 and logged | 4 passed |
 | `scripts/dicom_interop_check.py` against a live server: **dcm4che 5.35.1** `findscu -M MWL` with its full default key set and `mppsscu` (COMPLETED, `--dc` DISCONTINUED, duplicate UID → 0111H, C-ECHO); **dcmtk 3.6.7** `echoscu`, `findscu -W` including a time-range key, unknown AE title → association rejected. Every result compared with the REST API | 16 / 16 checks passed |
+| `pytest` room-release tests (`test_room_release.py`): an open scan is offered for release and flagged once overdue (one notification), only `machines:write` may release, a release naming the wrong patient is refused, "scanned" completes the exam without a measured duration and keeps the scanner's status, a late COMPLETED changes nothing, "not scanned" returns the patient to the worklist, an unscheduled procedure frees the room, a simulated room cannot be released | 4 passed |
 | `scripts/ct_console_sim.py` against a live server: 3 patients through CT-2 (one discontinued and rescanned) | worked end to end |
+| `ct_console_sim.py --lose-end 1` against a live server, then 60 simulated minutes and **Room free** in the browser: *Scanner overdue* and the notification appeared, the release completed the exam with no recorded room time and an audit entry | worked end to end |
 
 dcm4che's image is amd64-only; on Apple Silicon it ran under emulation (`--platform linux/amd64`). dcmtk came
 from Debian bookworm's package in a local image (`smartct-dcmtk:local`, build line in the script's docstring).
@@ -174,5 +187,5 @@ from Debian bookworm's package in a local image (`smartct-dcmtk:local`, build li
 - **Network security** is an AE-title allow-list and loopback binding only (no TLS).
 - **Service day.** Worklist dates are the simulation's service day; a console that filters by its own calendar
   date sees nothing when the two differ.
-- **No escape hatch for a lost scanner.** If a console stops mid-procedure, the room stays busy until the
-  scanner reports the end; in the demo, resetting the day clears it.
+- **Room free relies on staff.** Nothing frees a room automatically: a scanner that stops reporting keeps it
+  busy until someone presses **Room free**, and the overdue warning only appears 10 minutes after the P90.

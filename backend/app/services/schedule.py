@@ -58,7 +58,7 @@ def run_optimizer(state: OpsState, *, analysis: RoutingAnalysis | None = None, e
     pen = analysis.penalties(emergency_exam_id) if (analysis and emergency_exam_id) else None
     sol = optimize(state.jobs, state.machines, state.now.minute, quantile=q, weights=weights,
                    time_limit=s.optimizer_time_limit_s, workers=s.optimizer_workers, window=s.optimizer_window,
-                   emergency_penalty=pen, deterministic=s.optimizer_deterministic)
+                   emergency_penalty=pen, deterministic=s.optimizer_deterministic, op_end=state.op_end)
     errors = validate_solution(state.jobs, state.machines, sol, state.now.minute, quantile=q)
     if errors:
         fb = greedy_schedule(state.jobs, state.machines, state.now.minute, quantile=q)
@@ -129,7 +129,7 @@ def create_plan(db: Session, *, state: OpsState, sol: Solution, kind: str, reaso
         "affected": sorted(affected, key=lambda a: -(a["shift_min"] or 0))[:60],
         "added": added,
     }
-    metrics = evaluate_solution(state.jobs, state.machines, sol, now.minute)
+    metrics = evaluate_solution(state.jobs, state.machines, sol, now.minute, op_end=state.op_end)
     by_machine: dict[str, list[dict]] = {}
     for r in rows:
         by_machine.setdefault(r["machine_id"], []).append(r)

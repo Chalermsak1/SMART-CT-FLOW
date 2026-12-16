@@ -16,13 +16,13 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.core import catalog as C
 from app.core.errors import Conflict, NotFound
-from app.core.timeutil import ensure_utc, hospital_tz
+from app.core.timeutil import clock, ensure_utc, hospital_tz
 from app.integrations.dicom import mpps as P
 from app.integrations.dicom import uids
 from app.integrations.dicom import worklist as W
 from app.models import (
-    CTMachine, EmergencyCase, ExaminationOrder, PerformedProcedureStep, QueueEntry, ScanSession, ScheduleAssignment,
-    User,
+    CTMachine, EmergencyCase, ExaminationOrder, Notification, PerformedProcedureStep, QueueEntry, ScanSession,
+    ScheduleAssignment, User,
 )
 from app.models.clinical import STARTED_STATUSES
 from app.services.audit import audit
@@ -46,8 +46,10 @@ def _priority(ex: ExaminationOrder) -> str:
 
 # --- Room switch ------------------------------------------------------------------------------------------------
 def in_progress_steps(db: Session, machine_id: str) -> list[PerformedProcedureStep]:
+    """Steps the scanner reported IN PROGRESS and has not ended, unless staff released the room since."""
     return db.scalars(select(PerformedProcedureStep).where(PerformedProcedureStep.machine_id == machine_id,
-                                                           PerformedProcedureStep.status == P.IN_PROGRESS)).all()
+                                                           PerformedProcedureStep.status == P.IN_PROGRESS,
+                                                           PerformedProcedureStep.released_at.is_(None))).all()
 
 
 def set_progress_source(db: Session, *, machine_id: str, source: str, user: User | None, now: SimNow) -> CTMachine:
@@ -223,15 +225,7 @@ def mpps_set(db: Session, sop_instance_uid: str, ds: Dataset, *, now: SimNow) ->
                   message=f"{ex.patient.pseudo_id} scan finished on {sess.machine_id} ({scan:.1f} min) · scanner MPPS")
     else:  # DISCONTINUED: the patient leaves unscanned; staff decide whether to rescan or cancel
         machine = sess.machine_id
-        db.delete(sess)
-        ex.room_in_at = ex.scan_start_at = ex.scan_end_at = None
-        ex.status = "ready" if ex.ready_at else ("arrived" if ex.arrived_at else "scheduled")
-        q = db.scalars(select(QueueEntry).where(QueueEntry.exam_id == ex.id)).first()
-        if q is not None:
-            q.status = "waiting"
-        case = db.scalars(select(EmergencyCase).where(EmergencyCase.exam_id == ex.id)).first()
-        if case is not None and case.status == "in_scan":
-            case.status, case.actual_door_to_ct = "approved", None
+        _unstart(db, ex, sess)
         notify(db, kind="dicom.discontinued", audience="staff", severity="warning",
                title=f"Scan discontinued on {machine}",
                body=f"{ex.patient.pseudo_id} ({ex.accession}) was discontinued on the scanner and is back in the queue. "
@@ -242,3 +236,120 @@ def mpps_set(db: Session, sop_instance_uid: str, ds: Dataset, *, now: SimNow) ->
                   message=f"{ex.patient.pseudo_id} scan discontinued on {machine} · scanner MPPS; back in the queue")
     db.flush()
     return pps
+
+
+def _unstart(db: Session, ex: ExaminationOrder, sess: ScanSession) -> None:
+    """The patient left the room unscanned: back in the queue, where staff decide whether to rescan or cancel."""
+    db.delete(sess)
+    ex.room_in_at = ex.scan_start_at = ex.scan_end_at = None
+    ex.status = "ready" if ex.ready_at else ("arrived" if ex.arrived_at else "scheduled")
+    q = db.scalars(select(QueueEntry).where(QueueEntry.exam_id == ex.id)).first()
+    if q is not None:
+        q.status = "waiting"
+    case = db.scalars(select(EmergencyCase).where(EmergencyCase.exam_id == ex.id)).first()
+    if case is not None and case.status == "in_scan":
+        case.status, case.actual_door_to_ct = "approved", None
+
+
+# --- Room free: the scanner never reported the end --------------------------------------------------------------
+OVERDUE_MARGIN_MIN = 10.0  # past the session's P90 (or the unscheduled allowance) before staff are asked to check
+RELEASE_OUTCOMES = ("scanned", "not_scanned")
+
+
+def open_procedure(db: Session, m: CTMachine) -> dict | None:
+    """What holds a scanner-driven room that only staff can release: a scan the scanner started and has not ended,
+    or an unscheduled procedure. `since` is when it started; `limit` how long it may reasonably take."""
+    if m.progress_source != "modality":
+        return None
+    sess = db.scalars(select(ScanSession).where(ScanSession.machine_id == m.id, ScanSession.status == "active",
+                                                ScanSession.source == "modality")).first()
+    if sess is not None:
+        ex = db.get(ExaminationOrder, sess.exam_id)
+        if ex.status in ("in_room", "scanning"):  # in turnover the room closes by itself after the estimate
+            return {"kind": "session", "session": sess, "exam": ex, "since": sess.room_in_at,
+                    "limit": (sess.predicted_p90 or C.UNSCHEDULED_PROCEDURE[1]) + OVERDUE_MARGIN_MIN}
+        return None
+    pps = next((p for p in in_progress_steps(db, m.id) if p.unscheduled), None)
+    if pps is not None:
+        return {"kind": "unscheduled", "step": pps, "exam": None, "since": pps.started_at,
+                "limit": C.UNSCHEDULED_PROCEDURE[1] + OVERDUE_MARGIN_MIN}
+    return None
+
+
+def release_info(db: Session, m: CTMachine, now: SimNow) -> tuple[dict | None, float | None]:
+    """For the live view: what staff could release in this room, and by how many minutes it is overdue."""
+    op = open_procedure(db, m)
+    if op is None:
+        return None, None
+    since = now.minutes(op["since"])
+    over = now.minute - since - op["limit"]
+    ex = op["exam"]
+    info = {"kind": op["kind"], "exam_id": ex.id if ex else None, "pseudo_id": ex.patient.pseudo_id if ex else None,
+            "since": since}
+    return info, (round(over, 1) if over > 0 else None)
+
+
+def flag_overdue(db: Session, m: CTMachine, now: SimNow) -> None:
+    """Ask staff to check a room whose scanner has not reported the end long after it was expected (once each)."""
+    info, over = release_info(db, m, now)
+    if info is None or over is None:
+        return
+    who = f"{info['pseudo_id']}'s scan" if info["exam_id"] else "an unscheduled procedure"
+    key = f"dicom-overdue:{m.id}:{info['kind']}:{info['exam_id'] or round(info['since'], 2)}"
+    if db.scalars(select(Notification.id).where(Notification.dedup_key == key)).first() is not None:
+        return
+    notify(db, kind="dicom.overdue", audience="staff", severity="warning",
+           title=f"{m.id}: has the scanner finished?",
+           body=f"{m.id} ({m.ae_title}) has not reported the end of {who}, started at "
+                f"{clock(info['since'])}. If the room is free, press Room free on {m.id}; the room stays busy in the "
+                f"plan until then.",
+           dedup_key=key, sim_at=now.at(now.minute), exam_id=info["exam_id"])
+
+
+def release_room(db: Session, *, machine_id: str, exam_id: int | None, outcome: str, user: User,
+                 now: SimNow) -> dict:
+    """Staff confirm the room is free although its scanner never reported the end of the procedure.
+
+    The scanner's report is not rewritten (the step stays as reported, marked released); a later report from the
+    scanner is accepted and changes nothing. The room time is unknown, so it is not used for calibration.
+    """
+    m = db.get(CTMachine, machine_id)
+    if m is None:
+        raise NotFound("machine not found")
+    if outcome not in RELEASE_OUTCOMES:
+        raise ValueError(f"outcome must be one of {RELEASE_OUTCOMES}")
+    if m.progress_source != "modality":
+        raise Conflict(f"{m.id} is run by the simulation, not by its scanner: there is nothing to release")
+    op = open_procedure(db, m)
+    if op is None:
+        raise Conflict(f"{m.id} has no procedure open on its scanner")
+    current = op["exam"].id if op["exam"] is not None else None
+    if current != exam_id:
+        raise Conflict(f"{m.id} has changed since you looked (now: "
+                       f"{op['exam'].patient.pseudo_id if op['exam'] else 'an unscheduled procedure'}); refresh")
+    t = now.minute
+    if op["kind"] == "session":
+        ex, sess = op["exam"], op["session"]
+        steps = [p for p in in_progress_steps(db, m.id) if p.exam_id == ex.id]
+        if outcome == "scanned":
+            close_session(db, ex, sess, now=now, machine_id=m.id, room_in=now.minutes(sess.room_in_at), scan_end=t,
+                          room_out=t, phases={}, measured=False,
+                          note=" · room released by staff; the scanner never reported the end, so the room time is "
+                               "not measured")
+            what = f"{ex.patient.pseudo_id} recorded as scanned"
+        else:
+            _unstart(db, ex, sess)
+            what = f"{ex.patient.pseudo_id} left unscanned and is back in the queue"
+    else:
+        steps, ex = [op["step"]], None
+        what = "unscheduled procedure ended"
+    for p in steps:
+        p.released_at, p.released_by = now.at(t), user.id
+    log_event(db, day=now.day, sim_at=now.at(t), kind="dicom.room_released", category="queue", machine_id=m.id,
+              exam_id=ex.id if ex else None,
+              message=f"{m.id} released by {user.role.replace('_', ' ')}: {what} (no end reported by the scanner)")
+    audit(db, user=user, action="machine.release", entity_type="machine", entity_id=m.id,
+          detail={"kind": op["kind"], "exam_id": exam_id, "outcome": outcome,
+                  "steps": [p.sop_instance_uid for p in steps]})
+    db.flush()
+    return {"machine_id": m.id, "kind": op["kind"], "exam_id": exam_id, "outcome": outcome, "released": what}

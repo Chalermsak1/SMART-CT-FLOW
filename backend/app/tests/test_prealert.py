@@ -234,3 +234,19 @@ def test_department_settings_are_validated_versioned_and_restricted(engine, api)
     assert stale.status_code == 409
     r = api("admin", "PUT", "department/settings", json={"door_to_ct_target_min": 25, "expected_version": v})
     assert r.status_code == 200 and r.json()["door_to_ct_target_min"] == 25
+
+
+def test_a_held_room_goes_to_the_emergency_once_it_is_ready_not_to_a_routine_patient(engine, api, db):
+    # Seed 2 at 10:34: the room is held while the pre-alerted patient gets an IV line in the ED; the emergency
+    # becomes ready in the same simulation step in which a routine patient is ready a few seconds earlier.
+    seed("normal", start=634, seed_=2)
+    case = _approve(api, _create(api, eta_min=15, source="ems", iv_in_situ=False, contrast_screened=False,
+                                 egfr_available=False))
+    _advance(api, 50)
+    db.expire_all()
+    ex = db.get(ExaminationOrder, case["exam_id"])
+    assert ex.ready_at is not None and ex.room_in_at is not None
+    jumped = db.scalars(select(ExaminationOrder).where(
+        ExaminationOrder.assigned_machine_id == ex.assigned_machine_id, ExaminationOrder.id != ex.id,
+        ExaminationOrder.room_in_at >= ex.ready_at, ExaminationOrder.room_in_at < ex.room_in_at)).all()
+    assert jumped == [], [(j.patient.pseudo_id, j.room_in_at) for j in jumped]
