@@ -472,7 +472,7 @@ export interface BenefitStudy {
     synthetic_profile: string;
     synthetic_profile_current: string;
     metrics: Record<string, { label: string; unit: string; lower_is_better: boolean }>;
-    baselines: Record<BenefitBaseline, { label: string; slot_min: number; triage_min: number; transport_min: number; prep_bay: boolean; idle_room_helps: boolean; manual_replan_on_downtime: boolean; downtime_react_min: number }>;
+    baselines: Record<BenefitBaseline, { label: string; slot_min: number; triage_min: number; transport_min: number; direct_to_ct: boolean; prep_bay: boolean; idle_room_helps: boolean; transfer_preregistered: boolean; manual_replan_on_downtime: boolean; downtime_react_min: number }>;
   };
   scenarios: Record<string, BenefitSection>;
   sensitivity: Record<string, BenefitSection>;

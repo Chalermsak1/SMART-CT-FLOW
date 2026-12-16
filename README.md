@@ -144,11 +144,13 @@ Buttons a role may not use are disabled with an explanation; the server enforces
   DISCONTINUED drive the room, with the active scan locked like any other. Unscheduled scans keep the room busy
   and alert staff; discontinued scans go back to staff. Tested with dcm4che, dcmtk and pynetdicom, not with a
   real scanner. See [`docs/DICOM.md`](docs/DICOM.md).
-- **Benefit evaluation.** Smart vs two traditional baselines (a typical department, and a strong one that
-  already has a prep bay, an idle room helping and faster triage) on the same synthetic patients, 200 days per
-  scenario (normal, high volume, CT down, many emergencies). It reports 95% intervals, the share of days better,
-  the spread of single days, P80/P90 coverage and a ±duration-error sensitivity check. The study is stored and
-  re-checked against the code by a test. See [`docs/BENEFIT.md`](docs/BENEFIT.md).
+- **Benefit evaluation.** Smart vs two traditional baselines (a typical department, and a strong one credited with
+  every process change that needs no software: prep bay, an idle room helping, pre-alerted emergencies sent straight
+  to CT, transfers registered from the referral call) on the same synthetic patients, 200 days per scenario (normal,
+  high volume, CT down, many emergencies). It reports 95% intervals, the share of days better, the spread of single
+  days, how much of the gain over a typical department is process change and how much is the software, P80/P90
+  coverage and a ±duration-error sensitivity check. The study is stored and re-checked against the code by a test.
+  See [`docs/BENEFIT.md`](docs/BENEFIT.md).
 - **Shadow Mode.** Runs the optimiser or a full-day replay beside operations on a read-only session guard
   (any write raises); compares outcomes; never commits a schedule.
 - **Platform.** 85 REST operations under `/api/v1`, 9 FHIR R4 operations and `/health`; WebSocket
@@ -250,11 +252,14 @@ environment), `SMARTCT_DICOM_ENABLED` / `_PORT` / `_AE_TITLE` / `_ALLOWED_AETS` 
   data could behave differently — watch *Prediction accuracy* (`GET /api/v1/ai/accuracy`).
 - The measured benefit (`docs/BENEFIT.md`) is simulation output on synthetic data, against traditional
   departments that are themselves models; its 95% intervals cover variation between simulated days, not how
-  well the model matches a real department. Against a strong traditional department, emergencies reach CT about
-  10 minutes sooner on 99–100% of simulated days, but routine waits are only about 3 minutes shorter on normal
-  days and 16 minutes *longer* on high-volume days, and the wait gain reverses if real durations run 20% longer
-  than predicted. The simulation plans with the uncalibrated baseline model, whose P80/P90 ranges held 69% / 84%
-  of the time.
+  well the model matches a real department. Most of the gain over a typical department comes from process changes
+  a department can make without software (15 of the 16.5 minutes of emergency door-to-CT on a normal day). Against
+  a strong department that has them, the software's own effect is mainly on overtime (none on normal days, 73 vs
+  378 minutes on high-volume days); emergencies reach CT about 1.3 minutes sooner (better on 71–78% of days); routine
+  waits are about 3 minutes shorter on normal days but 16 minutes *longer* on high-volume days, and that gain
+  reverses if real durations run 20% longer than predicted. An earlier version of the study overstated the
+  emergency gain as about 10 minutes (corrected 16 Dec 2026; see the note in `docs/BENEFIT.md`). The simulation
+  plans with the uncalibrated baseline model, whose P80/P90 ranges held 69% / 84% of the time.
 - FHIR R4 support is a mock adapter, not a certified interface. Its resources pass the HAPI FHIR R4
   validator with no errors and it accepts Synthea-generated patients, but no real HIS/RIS/PACS, HL7 v2,
   GPS or traffic integration exists.

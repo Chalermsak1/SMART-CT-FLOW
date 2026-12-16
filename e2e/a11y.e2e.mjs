@@ -12,7 +12,9 @@ const AXE = createRequire(import.meta.url).resolve('axe-core/axe.min.js');
 const TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 // The UI's Content-Security-Policy (nginx) rightly refuses injected scripts, axe included: bypass it for this
 // audit only. e2e:backend runs with the policy enforced.
-const { browser, page, errors } = await startBrowser({ bypassCSP: true });
+// Reduced motion makes colour transitions instant (src/index.css), so axe never samples a button half-way between
+// two states (a 200 ms transition once read as 2.55:1 contrast). The colours checked are the same end states.
+const { browser, page, errors } = await startBrowser({ bypassCSP: true, reducedMotion: 'reduce' });
 
 /** Run axe on the page (or one element) and report every violation with its rule, impact and first targets. */
 async function audit(name, selector) {

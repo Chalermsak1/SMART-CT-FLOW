@@ -65,22 +65,36 @@ class TraditionalBaseline:
     slot_min: float = TRAD_SLOT_MIN  # fixed appointment slots
     triage_min: float = TRAD_TRIAGE_MIN  # emergency: triage, then transport, before the first free room
     transport_min: float = TRAD_TRANSPORT_MIN
+    # Direct-to-CT protocol with a phone pre-alert: the emergency gets the same minute to decide and call that smart
+    # spends on approval, each room's own transport time, and a briefed team (triage_min / transport_min unused).
+    direct_to_ct: bool = False
     prep_bay: bool = False  # IV placed outside the scanner room
     idle_room_helps: bool = False  # an idle room takes ready patients waiting for the other one
     transfer_coordination_min: float = MANUAL_TRANSFER_COORDINATION_MIN
+    transfer_preregistered: bool = False  # transfers registered from the referral phone call, before they arrive
     manual_replan_on_downtime: bool = False  # staff re-arrange both rooms' lists by hand when a room breaks
     downtime_react_min: float = 15.0  # until staff act on a breakdown
 
     def describe(self) -> dict:
         return asdict(self)
 
+    def emergency_delay(self) -> dict[str, float]:
+        """Minutes from an emergency's arrival until it can enter each room."""
+        if self.direct_to_ct:
+            return {m: APPROVAL_LATENCY_MIN + s.transport_from_ed_min for m, s in _SPECS.items()}
+        return {m: self.triage_min + self.transport_min for m in _SPECS}
+
 
 # The traditional policy the Digital Twin compares against.
 TYPICAL = TraditionalBaseline("typical", "Typical traditional department")
-# A well-run department without this software: the process changes any department can make (prep bay, staff moving
-# patients to an idle room, faster emergency triage) are credited to it, so what remains is what the software adds.
-STRONG = TraditionalBaseline("strong", "Strong traditional department (no software)", triage_min=TRAD_TRIAGE_MIN / 2,
-                             prep_bay=True, idle_room_helps=True, manual_replan_on_downtime=True)
+# A well-run department without this software. Every process change a department can make without it is credited
+# here: prep bay, staff moving patients to an idle room, pre-alerted emergencies sent straight to CT as fast as smart
+# sends them, transfers registered from the referral call, and a hand re-plan when a room breaks. What remains is what
+# the software adds. (An earlier version kept 6 min triage + 4 min transport and an unbriefed team, which credited
+# the software with about 9 minutes of emergency door-to-CT that a protocol change would give as well.)
+STRONG = TraditionalBaseline("strong", "Strong traditional department (no software)", direct_to_ct=True,
+                             prep_bay=True, idle_room_helps=True, transfer_preregistered=True,
+                             manual_replan_on_downtime=True)
 
 
 @dataclass
@@ -493,19 +507,21 @@ def simulate_traditional(day: Day, base: TraditionalBaseline = TYPICAL) -> DesRe
         it = items[ex.index]
         ready, active = chain[ex.index]
         if ex.transfer:
-            ready += C.TRANSFER_REGISTRATION_MANUAL_MIN
-            active += C.TRANSFER_REGISTRATION_MANUAL_MIN
+            reg = C.TRANSFER_REGISTRATION_PREREGISTERED_MIN if base.transfer_preregistered \
+                else C.TRANSFER_REGISTRATION_MANUAL_MIN
+            ready += reg
+            active += reg
         it.ready, it.active_prep = ready, active
     # Static lanes in appointment order; transfers join their lane queue when they arrive.
     for m in queues:
         lane = [it for it in items.values() if it.planned_machine == m]
         lane.sort(key=lambda it: it.appointment if it.appointment is not None else it.ready)
         queues[m] = [it.key for it in lane]
-    ems = [make_item(e, prep_bay=base.prep_bay, unbriefed_extra=TRAD_UNBRIEFED_EXTRA, bias=bias)
-           for e in day.emergencies]
+    ems = [make_item(e, prep_bay=base.prep_bay, unbriefed_extra=0.0 if base.direct_to_ct else TRAD_UNBRIEFED_EXTRA,
+                     bias=bias) for e in day.emergencies]
     for e in ems:
         e.arrival = e.door or 0
-    delay = {m: base.triage_min + base.transport_min for m in _SPECS}
+    delay = base.emergency_delay()
     policy = TRADITIONAL if base == TYPICAL else DesPolicy(
         "traditional_" + base.name, skip_ahead=False, lane_assist=base.idle_room_helps, emergency_mode="first_free",
         hold_for_emergency=False, replan_on_downtime=base.manual_replan_on_downtime)

@@ -7,6 +7,15 @@ Question: how much better is Smart CT Flow than a traditional CT department, how
 not help? Every number below comes from `backend/app/simulation/benefit_study.json`. It is regenerated with
 `python scripts/benefit_study.py`, and a test re-simulates stored days to check the file still matches the code.
 
+> **Correction (16 Dec 2026).** The first version of this study (commit ee8b6ed) reported that emergencies reach CT
+> about 10 minutes sooner than in a strong traditional department. That strong department still took 6 min to
+> triage and 4 min to transport an emergency, with an unbriefed team, and registered transfers only on arrival.
+> A department can change all of that without software: a direct-to-CT protocol with a phone pre-alert, and
+> registration from the referral call. Credited with those changes, the strong department leaves the software
+> **about 1.3 minutes** of emergency door-to-CT, not 10, and about 2 minutes of transfer arrival-to-CT on a normal
+> day, not 12. The results below are the corrected ones. Smart's own results and the typical department did not
+> change.
+
 ## How it is measured
 
 **Same patients, three ways.** Each synthetic day (patients, emergencies, transfers and their true durations) is
@@ -20,19 +29,20 @@ policies are therefore not luck of the draw (common random numbers).
 | Booking | 15-min slots, fixed lanes (contrast and ICU on CT-2) | same |
 | IV cannulation | in the scanner room | in a prep bay |
 | Idle room | waits for its own list | takes ready patients waiting for the other room |
-| Emergency before CT | 12 min triage + 4 min transport, then the first free room | 6 min triage + 4 min transport |
-| Transfers | departure coordinated by phone (+10 min) | same |
+| Emergency before CT | 12 min triage + 4 min transport, unbriefed team (+1.5 min in the room), then the first free room | direct to CT after a phone pre-alert: 1 min to decide and call (the minute smart spends on approval), the room's own transport (1–2 min), briefed team, then the first free room |
+| Transfers | departure coordinated by phone (+10 min), registered on arrival (12 min) | departure the same; registered from the referral call (1 min on arrival) |
 | Room breaks down | patients wait for their room | staff re-arrange both lists by hand after 15 min |
 
-The strong department already has every process change a department can make *without* software, so the
-difference from it is what the software adds. It is the conservative comparison and the one to quote.
+The strong department has every process change we could identify that a department can make *without* software,
+so the difference from it is what the software adds. It is the conservative comparison and the one to quote. The
+difference between the typical and the strong department is what those process changes alone give.
 
 **Smart policy** (as in the Digital Twin): day plan packed from predicted durations across both rooms, arrival
 times from the plan, prep bay, the next *ready* patient called, an idle room helping the other, emergencies
 routed to the room with the earliest predicted door-to-CT after a 1-minute modelled human approval, rooms held
-for an approved emergency, transfers planned from their ETA, and a downtime re-plan approved 2 minutes after a
-breakdown. The schedule is built from predictions only; the simulation then plays out the hidden "true"
-durations.
+for an approved emergency, transfers planned from their ETA and pre-registered, and a downtime re-plan approved 2
+minutes after a breakdown. The schedule is built from predictions only; the simulation then plays out the hidden
+"true" durations.
 
 **Scenarios** (200 days each, seeds 1–200; 1,200 simulated days with the sensitivity runs):
 
@@ -54,32 +64,44 @@ durations.
 - **sensitivity**: true durations 10% shorter or 20% longer than the prediction model expects, with the
   predictions unchanged.
 
-## Results against the strong department (conservative)
+## Results against the strong department (what the software adds)
 
 Mean difference per day (95% CI); share of days smart was better. Minutes.
 
 | Scenario | Emergency door-to-CT | Average wait | Long waits (P90) | Overtime after 20:00 | Transfer arrival-to-CT |
 |---|---|---|---|---|---|
-| Normal day | −10.3 (−10.6 to −9.9); 100% | −3.2 (−3.7 to −2.8); 89% | −8.7 (−9.9 to −7.4); 93% | −36.3 (−44.2 to −29.2); 53% | −12.5 (−13.3 to −11.7); 99% |
-| High volume | −10.7 (−11.0 to −10.4); 100% | **+15.7 (+14.6 to +16.9); 2%** | **+31.1 (+28.2 to +34.2); 4%** | −305.5 (−326.2 to −285.4); 100% | −11.3 (−12.2 to −10.3); 96% |
-| CT down | −10.5 (−10.8 to −10.1); 99% | −2.6 (−3.6 to −1.6); 69% | −2.4 (−4.9 to +0.1); 59% | −43.4 (−52.0 to −35.4); 55% | −22.4 (−24.2 to −20.7); 98% |
-| Many emergencies | −10.5 (−10.7 to −10.2); 100% | −3.5 (−4.1 to −2.9); 86% | −9.1 (−11.0 to −7.2); 82% | −36.3 (−44.2 to −29.2); 54% | −16.3 (−17.5 to −15.2); 98% |
+| Normal day | −1.3 (−1.6 to −1.0); 71% | −3.1 (−3.6 to −2.7); 89% | −8.4 (−9.6 to −7.2); 88% | −36.3 (−44.2 to −29.2); 53% | −2.1 (−2.9 to −1.3); 61% |
+| High volume | −1.3 (−1.6 to −1.0); 71% | **+16.0 (+14.9 to +17.1); 2%** | **+31.8 (+29.0 to +34.9); 2%** | −305.5 (−326.2 to −285.5); 100% | +0.4 (−0.5 to +1.4); 46% |
+| CT down | −1.3 (−1.6 to −0.9); 75% | −2.1 (−3.1 to −1.1); 67% | −0.9 (−3.5 to +1.8); 56% | −43.7 (−52.5 to −35.6); 54% | −10.7 (−12.5 to −8.9); 83% |
+| Many emergencies | −1.4 (−1.7 to −1.2); 78% | −2.6 (−3.3 to −2.0); 79% | −6.4 (−8.3 to −4.5); 77% | −36.3 (−44.1 to −29.2); 53% | −4.8 (−5.8 to −3.8); 77% |
 
-Levels on a normal day (strong → smart): door-to-CT 20.7 → 10.5 min, average wait 11.4 → 8.1 min, overtime
-36.3 → 0.0 min, transfer arrival-to-CT 35.3 → 22.8 min. The overtime share is low because on about half the
-days neither department ran over; smart had no overtime on any normal day.
+Levels on a normal day (strong → smart): door-to-CT 11.7 → 10.5 min, average wait 11.3 → 8.1 min, overtime
+36.3 → 0.0 min, transfer arrival-to-CT 24.9 → 22.8 min. Emergency door-to-CT was worse with smart on 45–57 of the
+200 days, depending on the scenario. The overtime share is low because on about half the days neither department
+ran over; smart had no overtime on any normal day.
 
-## Results against the typical department
+## Where the gain over a typical department comes from
 
-| Scenario | Emergency door-to-CT | Average wait | Long waits (P90) | Overtime after 20:00 | Transfer arrival-to-CT |
-|---|---|---|---|---|---|
-| Normal day | −16.5 (−16.9 to −16.2); 100% | −47.3 (−49.4 to −45.4); 100% | −151.1 (−157.3 to −145.1); 100% | −140.2 (−149.7 to −130.8); 100% | −60.5 (−65.8 to −55.3); 100% |
-| High volume | −16.6 (−16.9 to −16.3); 100% | −40.0 (−42.1 to −37.7); 100% | −151.8 (−158.2 to −145.3); 100% | −438.4 (−443.6 to −433.0); 100% | −59.2 (−63.6 to −54.7); 100% |
-| CT down | −16.7 (−17.0 to −16.3); 100% | −49.8 (−52.0 to −47.7); 100% | −154.2 (−161.2 to −147.4); 100% | −173.7 (−184.1 to −163.2); 100% | −73.7 (−79.9 to −67.7); 100% |
-| Many emergencies | −17.0 (−17.2 to −16.7); 100% | −50.2 (−52.1 to −48.3); 100% | −158.6 (−164.6 to −152.5); 100% | −161.0 (−170.5 to −151.1); 100% | −66.9 (−72.5 to −61.4); 100% |
+Typical → strong is what the process changes alone give; strong → smart is what the software adds on top. Means
+per day, minutes; the software's part with its 95% CI.
 
-Most of this larger gap comes from the process changes the strong department also has (prep bay, faster triage,
-an idle room helping), not from the software.
+| Normal day | Typical | Process changes, no software | The software on top | Smart |
+|---|---|---|---|---|
+| Emergency door-to-CT | 27.0 | −15.3 | −1.3 (−1.6 to −1.0) | 10.5 |
+| Average wait | 55.5 | −44.2 | −3.1 (−3.6 to −2.7) | 8.1 |
+| Long waits (P90) | 170.5 | −142.7 | −8.4 (−9.6 to −7.2) | 19.4 |
+| Overtime after 20:00 | 140.2 | −103.8 | −36.3 (−44.2 to −29.2) | 0.0 |
+| Transfer arrival-to-CT | 83.3 | −58.5 | −2.1 (−2.9 to −1.3) | 22.8 |
+
+| Software's part elsewhere | Door-to-CT | Average wait | Overtime | Transfer arrival-to-CT |
+|---|---|---|---|---|
+| High volume | −1.3 of −16.6 | **+16.0** of −40.0 | −305.5 of −438.4 | +0.4 of −59.2 |
+| CT down | −1.3 of −16.7 | −2.1 of −49.8 | −43.7 of −173.7 | −10.7 of −73.7 |
+| Many emergencies | −1.4 of −17.0 | −2.6 of −50.2 | −36.3 of −161.0 | −4.8 of −66.9 |
+
+Against a typical department, smart is better on every metric on 100% of days, by 16.5 min door-to-CT and 47 min
+average wait on a normal day. More than 90% of that comes from process changes. The software's own part is
+concentrated in overtime (the day planned from predicted room times) and in transfers when a room breaks down.
 
 ## Prediction coverage
 
@@ -98,32 +120,45 @@ Normal day, against the strong department:
 
 | True room times | Emergency door-to-CT | Average wait | Long waits (P90) | Overtime | Transfer arrival-to-CT |
 |---|---|---|---|---|---|
-| 10% shorter than predicted | −10.3 (−10.6 to −10.1); 100% | −2.9 (−3.1 to −2.6); 99% | −7.9 (−8.6 to −7.2); 98% | −35.1 (−42.9 to −28.2); 51% | −11.8 (−12.4 to −11.2); 100% |
-| 20% longer than predicted | −10.3 (−10.8 to −9.9); 100% | **+8.5 (+7.2 to +9.8); 20%** | **+17.3 (+13.3 to +21.3); 27%** | −35.5 (−43.6 to −27.9); 74% | −28.6 (−31.1 to −26.2); 97% |
+| 10% shorter than predicted | −1.3 (−1.5 to −1.1); 79% | −2.8 (−3.0 to −2.5); 100% | −7.7 (−8.4 to −7.0); 97% | −35.1 (−42.8 to −28.2); 51% | −0.8 (−1.4 to −0.3); 56% |
+| 20% longer than predicted | −1.6 (−2.0 to −1.3); 75% | **+8.9 (+7.6 to +10.2); 16%** | **+19.8 (+15.8 to +23.9); 25%** | −33.1 (−41.3 to −25.3); 65% | −16.4 (−18.8 to −14.2); 87% |
 
 ## What this supports, and what it does not
 
 Supported, within the model:
 
-- **Emergencies reach CT about 10 minutes sooner** than in a well-run department without the software, on 99–100%
-  of simulated days in every scenario, including CT down and twice the emergencies. This rests on routing to
-  the room with the earliest predicted door-to-CT, a 1-minute approval and holding the room. It does not depend
-  on the duration predictions being exact (it held at ±20% duration error).
-- **The day ends on time.** No overtime on any normal day, at most 7 minutes on a many-emergency day, and 73
-  instead of 378 minutes on average on high-volume days. On no simulated day, in any scenario, did smart run more
-  overtime than the strong department.
-- **Transfers wait 11–22 minutes less** after arrival, from ETA-based planning and pre-registration.
+- **The day ends on time.** This is the software's largest own effect: no overtime on any normal day, at most 7
+  minutes on a many-emergency day, and 73 instead of 378 minutes on average on high-volume days. Smart ran more
+  overtime than the strong department on 1 of the 800 days (a CT-down day). It comes from planning the day from
+  predicted room times instead of 15-min slots.
+- **When a room breaks down, transfers wait about 11 minutes less** after arrival (−10.7, 95% CI −12.5 to −8.9).
+  The likely cause is the re-plan proposed 2 minutes after the breakdown instead of a hand re-plan after 15,
+  together with transfer slots planned from the ETA; the study does not separate the two.
+- **Emergencies reach CT about 1.3 minutes sooner** than in a department with the same direct-to-CT protocol,
+  from routing to the room with the earliest predicted door-to-CT and holding it. Small, consistent in every
+  scenario (95% CI about −1.6 to −1.0), and better on 71–78% of days, worse on the rest.
 
 Not supported, or only with conditions:
 
-- **Shorter routine waits are modest and conditional.** About 3 minutes on normal days (−28%), but **15.7
-  minutes longer** on high-volume days. There smart keeps the day short, where the 15-min slot department
-  runs 6 hours over. That is a trade-off for the department to choose, not a free gain. The gain also turns
-  into a loss if real durations run 20% longer than predicted.
+- **Most of the gain over a typical department is not the software's.** Sending pre-alerted emergencies
+  straight to CT, a prep bay, pre-registering transfers and letting an idle room help give 15 of the 16.5 minutes
+  of door-to-CT and 44 of the 47 minutes of waiting. The software may make those changes easier to adopt and keep
+  (pre-alerts, shared transfer status), but this study does not show that.
+- **Shorter routine waits are modest and conditional.** About 3 minutes on normal days, but **16 minutes longer**
+  on high-volume days. There smart keeps the day short, where the 15-min slot department runs 6 hours over. That
+  is a trade-off for the department to choose, not a free gain. The gain also turns into a loss if real
+  durations run 20% longer than predicted.
+- **Transfers outside a breakdown:** about 2 minutes on a normal day, nothing on high-volume days.
 - The intervals cover variation between simulated days only. They say nothing about how well the simulation
   matches a real department: the baselines, arrival behaviour and durations are all modelled.
 - Synthetic patients only. Emergency timing and mix follow US emergency-department statistics (NHAMCS) and
   transfer routes follow OpenStreetMap; neither is the deploying hospital's data.
+
+For context, published interventions that remove hand-offs around the scan are of the order of the process-change
+effect here, not the software's. For example, in a cluster-randomised trial at four US stroke centres, automated
+large-vessel-occlusion detection with group messaging to the team cut door-to-groin time by 11.2 minutes (95% CI
+−18.2 to −4.2; Martinez-Gutierrez et al., JAMA Neurology 2023,
+[doi:10.1001/jamaneurol.2023.3206](https://doi.org/10.1001/jamaneurol.2023.3206)).
 
 Still needed before any real claim: the hospital's own timestamps (orders, arrival, room in/out, scan
 start/end, emergency door times) for 3–6 months, to calibrate durations and ranges, model the department's
@@ -151,6 +186,9 @@ Measuring over many days exposed three problems, now fixed:
    now ends when the planner expects the room to be free (`app/services/schedule.py`). Operationally nothing
    was interrupted: rooms only free when the exam ends.
 
+A fourth problem was in the study itself: the overstated strong baseline described in the correction above
+(`test_strong_emergency_reaches_ct_as_fast_as_smart_when_nothing_is_in_the_way` now pins the fix).
+
 ## Reproduce
 
 ```bash
@@ -163,7 +201,8 @@ python scripts/benefit_study.py --days 50 --first-seed 1001 --no-write   # other
   (`{"days": 2–200, "first_seed": …}`, `analytics:run`; 50 days take about 4 s, 200 days about 15 s).
   Re-running seeds 1–200 through the API returns exactly the stored numbers.
 - UI: Digital Twin → *Measured benefit across 200 simulated days per scenario*: scenario and baseline switches,
-  headline tiles with 95% intervals, a strip of single days per metric, prediction coverage against its
-  targets, the sensitivity table, and *Re-run on 50 new days* for roles with `analytics:run`.
+  headline tiles with 95% intervals, a strip of single days per metric, where the gain over a typical department
+  comes from (process changes vs the software), prediction coverage against its targets, the sensitivity table,
+  and *Re-run on 50 new days* for roles with `analytics:run`.
 - Tests: `app/tests/test_benefit.py` (baselines, downtime, duration bias, coverage, statistics, stored-study
   reproducibility, API) and `src/components/backend/BenefitStudyPanel.test.tsx`.

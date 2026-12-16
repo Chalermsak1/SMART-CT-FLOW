@@ -113,11 +113,13 @@ real scanner.
 ### J. Measured benefit and how sure we are
 1. Open **Digital Twin** and scroll to **Measured benefit across 200 simulated days per scenario** (any
    signed-in role). It starts on the conservative comparison: a *strong* traditional department that already
-   has a prep bay, moves patients to an idle room and triages faster, so the difference is what the software
-   adds.
+   has a prep bay, moves patients to an idle room, sends pre-alerted emergencies straight to CT and registers
+   transfers from the referral call, so the difference is what the software adds (mostly overtime; about 1.3 min
+   of emergency door-to-CT).
 2. The three tiles give the mean difference per day with its 95% interval and the share of days smart was
    better. Switch **High volume** to show where it is worse (routine waits), and **Typical traditional** for
-   the larger gap against a department without those process changes.
+   the larger gap against a department without those process changes. The table *Where the gain over a typical
+   department comes from* splits that gap into process changes (no software) and the software on top.
 3. Each table row has a strip of single days (dots) with the 95% interval of the mean (bar) and zero (dashed);
    hover or focus it for the numbers. Below: how often the P80/P90 predictions held against their targets, and
    what happens if real durations run 10% shorter or 20% longer than predicted.

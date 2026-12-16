@@ -50,12 +50,26 @@ def markdown(study: dict) -> str:
                         f"{s['n']} days | {_fmt(s['daily_p10'])} to {_fmt(s['daily_p90'])} |")
         return rows
 
+    def split(sec: dict) -> list[str]:
+        """Typical -> strong is what process changes alone give; strong -> smart is what the software adds on top."""
+        rows = ["| Metric | Typical | Process changes, no software | The software on top (95% CI) | Smart |",
+                "|---|---|---|---|---|"]
+        for k, spec in METRICS.items():
+            t, s = sec["summary"]["typical"][k], sec["summary"]["strong"][k]
+            if not t.get("n") or not s.get("n"):
+                continue
+            rows.append(f"| {spec['label']} | {_r(t['baseline_mean'])} | {_fmt(s['baseline_mean'] - t['baseline_mean'])} | "
+                        f"{_fmt(s['diff_mean'])} ({_fmt(s['diff_ci95'][0])} to {_fmt(s['diff_ci95'][1])}) | "
+                        f"{_r(s['smart_mean'])} |")
+        return rows
+
     for sec in study["scenarios"].values():
         c = sec["coverage"]
         out += [f"## {sec['label']}: {sec['description']}", ""]
         for base, title in (("strong", "vs strong traditional department (conservative)"),
                             ("typical", "vs typical traditional department")):
             out += [f"**{title}**", "", *table(sec, base), ""]
+        out += ["**Where the gain over a typical department comes from**", "", *split(sec), ""]
         eta = "" if not c["eta_n"] else \
             f"; transfer CT-ready P80 held {_r(100 * c['eta_p80'], 0)}%, P90 {_r(100 * c['eta_p90'], 0)}% of {c['eta_n']}"
         out += [(f"Predictions: duration P80 held {_r(100 * c['duration_p80'], 0)}%, P90 {_r(100 * c['duration_p90'], 0)}% "

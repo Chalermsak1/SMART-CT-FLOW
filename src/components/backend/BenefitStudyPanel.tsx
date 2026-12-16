@@ -22,9 +22,58 @@ function verdict(s: BenefitMetricSummary, lowerIsBetter: boolean): 'better' | 'w
 }
 
 function baselineText(b: BenefitStudy['meta']['baselines'][BenefitBaseline]): string {
+  const emergency = b.direct_to_ct
+    ? 'sends pre-alerted emergencies straight to CT as fast as the software does (a minute to decide and call, the same transport, a briefed team)'
+    : `takes ${b.triage_min} min triage + ${b.transport_min} min transport before an emergency reaches CT`;
   if (b.prep_bay)
-    return `Already places IVs in a prep bay, moves waiting patients to an idle room, triages emergencies in ${b.triage_min} min (+${b.transport_min} min transport) and re-plans by hand ${b.downtime_react_min} min after a breakdown. What remains is what the software adds.`;
-  return `${b.slot_min}-min slots, fixed lanes, IV placed in the scanner room, ${b.triage_min} min triage + ${b.transport_min} min transport before an emergency reaches CT.`;
+    return `Already places IVs in a prep bay, moves waiting patients to an idle room, ${emergency}${b.transfer_preregistered ? ', registers transfers from the referral call' : ''} and re-plans by hand ${b.downtime_react_min} min after a breakdown. What remains is what the software adds.`;
+  return `${b.slot_min}-min slots, fixed lanes, IV placed in the scanner room; ${emergency}.`;
+}
+
+/** Typical -> strong is what process changes alone give; strong -> smart is what the software adds on top. */
+function GainSplit({ sec, metrics }: { sec: BenefitStudy['scenarios'][string]; metrics: [string, BenefitStudy['meta']['metrics'][string]][] }) {
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full min-w-[640px] text-[12.5px]">
+        <caption className="mb-2 text-left text-[12.5px] font-semibold text-ink">
+          Where the gain over a typical department comes from: {sec.label}
+        </caption>
+        <thead>
+          <tr className="text-left text-[11px] text-muted">
+            <th scope="col" className="py-1.5 font-medium">Metric (mean per day)</th>
+            <th scope="col" className="py-1.5 text-right font-medium">Typical department</th>
+            <th scope="col" className="py-1.5 text-right font-medium">Process changes, no software</th>
+            <th scope="col" className="py-1.5 text-right font-medium">The software on top (95% CI)</th>
+            <th scope="col" className="py-1.5 text-right font-medium">Smart</th>
+          </tr>
+        </thead>
+        <tbody className="num">
+          {metrics.map(([k, spec]) => {
+            const t = sec.summary.typical[k];
+            const s = sec.summary.strong[k];
+            if (!t?.n || !s?.n) return null;
+            const v = verdict(s, spec.lower_is_better);
+            return (
+              <tr key={k} className="border-t border-black/[0.05]">
+                <th scope="row" className="py-1.5 text-left font-sans font-normal text-ink-2">{spec.label}</th>
+                <td className="py-1.5 text-right text-ink-2">{fixed(t.baseline_mean)} {spec.unit}</td>
+                <td className="py-1.5 text-right text-ink-2">{signed((s.baseline_mean ?? 0) - (t.baseline_mean ?? 0))}</td>
+                <td className={cn('py-1.5 text-right font-semibold', v === 'better' ? 'text-success' : v === 'worse' ? 'text-warning' : 'text-muted')}>
+                  {signed(s.diff_mean)} <span className="font-normal text-subtle">({signed(s.diff_ci95?.[0])} to {signed(s.diff_ci95?.[1])})</span>
+                  {v === 'worse' && <span className="ml-1">worse</span>}
+                </td>
+                <td className="py-1.5 text-right font-semibold text-ink">{fixed(s.smart_mean)} {spec.unit}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      <p className="mt-1.5 text-[11.5px] leading-snug text-subtle">
+        Process changes: prep bay, an idle room taking waiting patients, pre-alerted emergencies sent straight to CT, transfers registered before they arrive. The software&apos;s own part is
+        the day planned from predicted room times, rooms chosen and held for emergencies, transfers planned from their ETA, and a re-plan proposed minutes after a breakdown.
+      </p>
+    </div>
+  );
 }
 
 /** Headline tile: the mean difference, its 95% interval, and how often a single day went smart's way. */
@@ -268,6 +317,8 @@ export function BenefitStudyPanel() {
             </p>
           </div>
 
+          <GainSplit sec={sec} metrics={metrics} />
+
           <div className="grid gap-5 lg:grid-cols-2">
             <div>
               <h3 className="mb-2 text-[12.5px] font-semibold text-ink">How often the prediction ranges held: {sec.label}</h3>
@@ -311,7 +362,7 @@ export function BenefitStudyPanel() {
             <p className="font-semibold text-ink-2">What this does and does not show</p>
             <ul className="mt-1 list-disc space-y-0.5 pl-4">
               <li>Synthetic patients in a simulated department: model output, not measurements from a hospital.</li>
-              <li>Both traditional departments are models too. The strong one is credited with the process changes any department can make without software.</li>
+              <li>Both traditional departments are models too. The strong one is credited with every process change a department can make without software, so most of the gain over a typical department is not the software&apos;s (see the split above).</li>
               <li>The 95% intervals cover the variation between simulated days only, not how well the model matches a real department.</li>
               <li>The day-plan rule (spare hours become slack between patients) was tuned on seeds 1001–1030; the stored study uses seeds 1–200.</li>
             </ul>

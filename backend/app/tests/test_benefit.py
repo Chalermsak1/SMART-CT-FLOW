@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from app.simulation import benefit as B
@@ -24,7 +26,7 @@ def test_typical_baseline_is_the_traditional_policy_compare_uses():
     assert simulate_traditional(day).metrics == simulate_traditional(day, des.TYPICAL).metrics
 
 
-def test_strong_baseline_has_the_prep_bay_an_idle_room_helps_and_faster_triage():
+def test_strong_baseline_gets_every_process_change_that_needs_no_software():
     day = build_day(DesConfig(seed=5))
     typ, strong = simulate_traditional(day, des.TYPICAL), simulate_traditional(day, des.STRONG)
     assert strong.metrics["avg_wait_min"] < typ.metrics["avg_wait_min"]
@@ -34,6 +36,22 @@ def test_strong_baseline_has_the_prep_bay_an_idle_room_helps_and_faster_triage()
 
     assert occ(strong) < occ(typ)  # IV placed in the prep bay, not in the scanner room
     assert any(r.rerouted for r in strong.records) and not any(r.rerouted for r in typ.records)
+    # transfers are registered from the referral phone call, before they arrive
+    unregistered = simulate_traditional(day, replace(des.STRONG, transfer_preregistered=False))
+    assert strong.metrics["transfer_arrival_to_ct_min"] < unregistered.metrics["transfer_arrival_to_ct_min"] - 5
+
+
+def test_strong_emergency_reaches_ct_as_fast_as_smart_when_nothing_is_in_the_way():
+    """A direct-to-CT protocol with a phone pre-alert needs no software, so the strong department gets the same minute
+    to decide, the same transport and a briefed team. With both rooms free, only routing and room holding could
+    differ, and here they cannot: the emergency's door-to-CT and room time are the same."""
+    day = build_day(DesConfig(seed=5, n_patients=1, emergencies=1))
+    day.exams = []  # the emergency alone, both rooms free
+    (s,) = simulate_smart(day).records
+    (t,) = simulate_traditional(day, des.STRONG).records
+    assert (t.machine, t.door_to_ct, t.occupancy) == pytest.approx((s.machine, s.door_to_ct, s.occupancy))
+    (typ,) = simulate_traditional(day, des.TYPICAL).records
+    assert typ.door_to_ct > t.door_to_ct + 10  # 12 min triage + 4 min transport, team not briefed
 
 
 # --- CT downtime --------------------------------------------------------------------------------------------------

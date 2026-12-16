@@ -5,9 +5,11 @@ traditional baselines.
 
 * typical: the traditional policy the Digital Twin uses (15-min slots, static lanes, IV placed in the scanner room,
   emergencies wait 12 min triage + 4 min transport, manual transfer coordination);
-* strong: a well-run department without this software. It already places IVs in a prep bay, moves waiting patients
-  to an idle room, and triages emergencies in half the time. This separates what the software adds from process
-  changes any department can make, and is the conservative comparison.
+* strong: a well-run department without this software, credited with every process change that needs none: IVs in a
+  prep bay, an idle room taking waiting patients, pre-alerted emergencies sent straight to CT as fast as smart sends
+  them (same decision minute, same transport, briefed team), transfers registered from the referral call, and a hand
+  re-plan after a breakdown. What remains is what the software adds; this is the conservative comparison. Typical
+  minus strong is what the process changes alone give.
 
 Scenarios: normal day, high volume, CT down (one room out of service for 30-120 min, starting at a random time) and
 twice the usual number of emergencies.
