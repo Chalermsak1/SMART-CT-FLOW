@@ -119,7 +119,7 @@ runs late, and an emergency can end up waiting for a free room.
 ## 🔄 How it works
 
 ```mermaid
-flowchart LR
+flowchart TD
     A["🗂️ Orders and<br/>pre-alerts"] --> B["⏱️ Predict<br/>room time"]
     B --> C["📅 Propose<br/>a schedule"]
     C --> D{"✅ Staff<br/>approve?"}
