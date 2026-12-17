@@ -19,6 +19,7 @@
 <p align="center">
   <a href="#-the-problem">The problem</a> ·
   <a href="#-what-it-does">What it does</a> ·
+  <a href="#-meet-the-care-team">Care team</a> ·
   <a href="#-see-it-in-action">Screenshots</a> ·
   <a href="#-how-it-works">How it works</a> ·
   <a href="#-what-the-simulation-shows">Evidence</a> ·
@@ -60,7 +61,31 @@ runs late, and an emergency can end up waiting for a free room.
 | 🩻 **Connects to scanners** | A DICOM Modality Worklist and MPPS gateway lets a scanner report progress itself (tested with three DICOM toolkits, not a real scanner). | — |
 | 🔬 **Shows its evidence** | A digital twin and Shadow Mode compare it with traditional departments on the same synthetic patients, with 95% intervals. Shadow Mode never changes the live schedule. | — |
 
+<p align="center">
+  <img src="docs/images/emergency-story.svg" width="100%" alt="Animated cartoon of the emergency path in four steps. 1: an ambulance brings a stroke patient, pre-alerted about 20 minutes away. 2: a robot helper suggests CT-2 because it is free sooner and no scan has to stop. 3: a radiologist presses Approve; nothing changes until a person approves. 4: a smiling CT scanner, CT-2, is held and ready while the scan in CT-1 continues.">
+</p>
+
+## 🤝 Meet the care team
+
+<p align="center">
+  <img src="docs/images/care-team.svg" width="100%" alt="Animated cartoon of the care team, one character per synthetic demo account: chief radiographer (radtech) with a tablet, radiologist with a CT film, ER staff waving, nurse with an IV bag, transfer coordinator (coordinator.b) with a headset, analyst with a laptop chart, and administrator (admin) with a security shield.">
+</p>
+
+Each role has its own synthetic demo account, and the server enforces what each role may do: ER staff can
+register an emergency but not approve it, nurses and transfer coordinators cannot approve schedules, and the
+analyst sees pseudonymised data without clinical fields. Approval belongs to the radiologist and the chief
+radiographer (the demo admin account holds every permission). The accounts are listed under
+[Demo accounts](#-demo-accounts-synthetic).
+
 ## 📸 See it in action
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/demo-emergency-still.webp">
+    <img src="docs/images/demo-emergency.webp" width="100%" alt="Screen recording of the running app with synthetic data: the chief radiographer opens Inject Emergency and chooses Code Stroke, pre-alert, 20 minutes; the routing preview compares CT-1 and CT-2 and recommends one; Propose Re-Route opens the approval dialog listing the re-timed patients and readiness items; Approve and Commit holds the room, and the Emergency board shows ER-003 with its room held.">
+  </picture>
+  <br><sub><b>▶ A code stroke pre-alert in the real app</b> (synthetic data): register it, compare the rooms, approve, and the room is held. The wait for the solver is shown 4× faster; everything else plays in real time.</sub>
+</p>
 
 <p align="center">
   <img src="docs/images/live-orchestrator.webp" width="100%" alt="Live Orchestrator: KPI cards for daily progress, average wait, machine utilisation and bottleneck status, then CT-1 and CT-2 cards with the current pseudonymised patient, a P50 countdown to scan complete, operational stages and the approved queue.">
