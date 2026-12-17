@@ -7,6 +7,7 @@ against the code (test_stored_study_matches_the_current_code). Re-run it after c
 
     python scripts/benefit_study.py                 # 200 days per scenario, writes the stored study
     python scripts/benefit_study.py --days 50 --first-seed 1001 --no-write   # a fresh look, prints only
+    python scripts/benefit_study.py --fit-calibration   # refit the simulation's duration calibration (seeds 1001-1030)
 """
 
 from __future__ import annotations
@@ -90,7 +91,19 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=None, help="processes (default: up to 4); 0 = this process")
     ap.add_argument("--out", type=Path, default=STORED)
     ap.add_argument("--no-write", action="store_true", help="print the summary only")
+    ap.add_argument("--fit-calibration", action="store_true",
+                    help="refit and store the duration calibration the simulation predicts with, then stop "
+                         "(re-run the study afterwards)")
     args = ap.parse_args()
+    if args.fit_calibration:
+        import json
+
+        from app.simulation.des import CALIBRATION_FILE, fit_calibration
+
+        cal = fit_calibration()
+        CALIBRATION_FILE.write_text(json.dumps(cal, indent=1) + "\n")
+        print(f"wrote {CALIBRATION_FILE}: {json.dumps(cal)}")
+        return
     study = run_study(days=args.days, first_seed=args.first_seed, workers=args.workers)
     print(markdown(study))
     if not args.no_write:

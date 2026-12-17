@@ -86,9 +86,13 @@ PRIORITY_WEIGHT = {1: 20, 2: 4, 3: 1}
 MAX_WAIT_MIN = {1: 5.0, 2: 45.0, 3: 120.0}
 LANE_TOLERANCE_MIN = 6.0
 # Day (booking) plan density: planned room time = P50 x slack. The most generous slack whose plan still ends by the
-# target is used, so a light day keeps spare minutes between patients and a full day is packed tightly (1.08 was the
-# former fixed value). Chosen on seeds outside the benefit study's range (docs/BENEFIT.md).
-DAY_PLAN_SLACKS = (1.25, 1.2, 1.15, 1.1, 1.08)
+# target is used, so a light day keeps spare minutes between patients. A day that does not fit even at the last
+# slack is booked at it and runs past the target. 1.15 is the floor, a safety margin for predictions that run short:
+# with the uncalibrated model (as the live system starts, before enough scans complete) P50 x 1.08, the former fixed
+# value, still ran late on high-volume days and more than doubled routine waits. Calibrated predictions remove most
+# of that; 1.15 then costs about 90 minutes more overtime than 1.08 on a 120-patient day for about 5 minutes less
+# wait per patient. A judgment call, chosen on seeds outside the benefit study's range (docs/BENEFIT.md).
+DAY_PLAN_SLACKS = (1.25, 1.2, 1.15)
 DAY_PLAN_TARGET_END_MIN = OPERATING_END_MIN - 30  # 19:30: room for drift and emergencies before closing
 
 

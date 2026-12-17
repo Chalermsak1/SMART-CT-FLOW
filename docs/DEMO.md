@@ -120,17 +120,19 @@ real scanner.
 1. Open **Digital Twin** and scroll to **Measured benefit across 200 simulated days per scenario** (any
    signed-in role). It starts on the conservative comparison: a *strong* traditional department that already
    has a prep bay, moves patients to an idle room, sends pre-alerted emergencies straight to CT and registers
-   transfers from the referral call, so the difference is what the software adds (mostly overtime; about 1.3 min
-   of emergency door-to-CT).
+   transfers from the referral call, so the difference is what the software adds (mostly overtime; 3–5 min of
+   routine waiting; about 1.4 min of emergency door-to-CT).
 2. The three tiles give the mean difference per day with its 95% interval and the share of days smart was
-   better. Switch **High volume** to show where it is worse (routine waits), and **Typical traditional** for
+   better. Switch **High volume** to show the busy-day trade-off (shorter waits, but about 200 minutes of overtime
+   across both rooms where the strong department has about 380), and **Typical traditional** for
    the larger gap against a department without those process changes. The table *Where the gain over a typical
    department comes from* splits that gap into process changes (no software) and the software on top.
 3. Each table row has a strip of single days (dots) with the 95% interval of the mean (bar) and zero (dashed);
-   hover or focus it for the numbers. Below: how often the P80/P90 predictions held against their targets, and
-   what happens if real durations run 10% shorter or 20% longer than predicted.
+   hover or focus it for the numbers. The last row counts routine patients pushed back more than 5 minutes by the
+   day's emergencies. Below: how often the P80/P90 predictions held against their targets, and what happens if
+   real durations run 10% shorter or 20% longer than predicted (20% longer: routine waits become worse).
 4. **Re-run on 50 new days** (`analytics:run`: radtech, radiologist, analyst) simulates every scenario again on
-   fresh seeds in about 4 seconds; **Show the stored 200-day study** goes back. Method and full results:
+   fresh seeds in about 7 seconds; **Show the stored 200-day study** goes back. Method and full results:
    [BENEFIT.md](BENEFIT.md).
 
 ### K. Pre-alert, CT readiness and the emergency board

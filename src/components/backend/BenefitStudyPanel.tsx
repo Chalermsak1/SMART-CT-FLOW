@@ -364,7 +364,7 @@ export function BenefitStudyPanel() {
               <li>Synthetic patients in a simulated department: model output, not measurements from a hospital.</li>
               <li>Both traditional departments are models too. The strong one is credited with every process change a department can make without software, so most of the gain over a typical department is not the software&apos;s (see the split above).</li>
               <li>The 95% intervals cover the variation between simulated days only, not how well the model matches a real department.</li>
-              <li>The day-plan rule (spare hours become slack between patients) was tuned on seeds 1001–1030; the stored study uses seeds 1–200.</li>
+              <li>The day-plan rule (spare hours become slack between patients, never tighter than P50 × 1.15) and the duration calibration the simulation predicts with were fitted on seeds 1001–1030; the stored study uses seeds 1–200. A real department must calibrate on its own room times.</li>
             </ul>
           </div>
 

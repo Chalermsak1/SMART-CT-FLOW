@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import contextlib
 import math
+import statistics
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Protocol
@@ -365,6 +366,21 @@ def _fit_quantile_models(algorithm: str, X: np.ndarray, y: np.ndarray, seed: int
     else:
         raise ValueError(f"unknown algorithm {algorithm}")
     return models
+
+
+def protocol_factors(ratios: dict[str, list[float]], prior: dict[str, float] | None = None, *, min_samples: int = 5,
+                     shrink: float = 10.0) -> dict[str, float]:
+    """Per-protocol multiplicative P50 factors from observed / predicted-P50 ratios: the median, shrunk towards the
+    prior factor (1 when there is none) by n / (n + shrink), clamped to [0.8, 1.25]. A protocol with fewer than
+    `min_samples` ratios gets no factor. Used by the live recalibration and the simulation's calibration."""
+    prior = prior or {}
+    out = {}
+    for proto, r in ratios.items():
+        if len(r) < min_samples:
+            continue
+        f0 = prior.get(proto, 1.0)
+        out[proto] = max(0.8, min(1.25, f0 + (statistics.median(r) - f0) * len(r) / (len(r) + shrink)))
+    return out
 
 
 def conformal_factors(raw: np.ndarray, y: np.ndarray) -> dict[float, float]:

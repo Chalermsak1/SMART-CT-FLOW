@@ -104,7 +104,9 @@ def pack_day(jobs: list[Job], machines: dict[str, MachineState], start: float, *
 
     Planned room time is P50 x slack (x `extra`, e.g. an emergency buffer), stored as each duration's p80, the
     quantile the day plan packs with. Booking at about 100% of expected room time lets small overruns pile up; spare
-    hours in the service window become slack instead. Returns the plan and the slack used.
+    hours in the service window become slack instead. A day that does not fit even at the last (smallest) slack is
+    booked at it and its plan ends after `target_end`: cramming it tighter doubled waits and still ran late.
+    Returns the plan and the slack used.
     """
     sol, used = None, slacks[-1]
     for used in slacks:

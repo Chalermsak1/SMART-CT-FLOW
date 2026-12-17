@@ -94,7 +94,7 @@ def recalibrate(db: Session, *, min_samples: int = 5, shrink: float = 10.0, min_
     """
     from sqlalchemy.orm import selectinload
 
-    from app.ai.duration import BaselineDurationModel, baseline_spread
+    from app.ai.duration import BaselineDurationModel, baseline_spread, protocol_factors
     from app.services.local_calibration import prior_calibration
 
     rows = db.execute(
@@ -121,15 +121,10 @@ def recalibrate(db: Session, *, min_samples: int = 5, shrink: float = 10.0, min_
     for proto, f0 in imported.items():
         factors[proto] = f0
         report[proto] = {"n": 0, "factor": round(f0, 3), "from_import": True}
-    for proto, ratios in by_proto.items():
-        n = len(ratios)
-        if n < min_samples:
-            continue
-        med = statistics.median(ratios)
-        f0 = imported.get(proto, 1.0)
-        f = max(0.8, min(1.25, f0 + (med - f0) * n / (n + shrink)))
+    for proto, f in protocol_factors(by_proto, imported, min_samples=min_samples, shrink=shrink).items():
         factors[proto] = f
-        report[proto] = {"n": n, "median_ratio": round(med, 3), "factor": round(f, 3)}
+        report[proto] = {"n": len(by_proto[proto]), "median_ratio": round(statistics.median(by_proto[proto]), 3),
+                         "factor": round(f, 3)}
     if imp is not None:
         report["_import"] = {"version_id": imp.id, "version": imp.version}
     spread: dict[float, float] = dict(imported_spread)

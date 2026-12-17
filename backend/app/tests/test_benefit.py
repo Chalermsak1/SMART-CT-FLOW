@@ -54,6 +54,49 @@ def test_strong_emergency_reaches_ct_as_fast_as_smart_when_nothing_is_in_the_way
     assert typ.door_to_ct > t.door_to_ct + 10  # 12 min triage + 4 min transport, team not briefed
 
 
+# --- Calibration -------------------------------------------------------------------------------------------------
+
+def test_the_simulation_plans_with_a_calibration_fitted_on_separate_days():
+    """Like the live system, which recalibrates from completed scans, the simulation predicts with per-protocol
+    factors and P80/P90 spread fitted on earlier days: seeds outside the study's, from the synthetic truth alone
+    (no plan involved). The stored fit must be what the code fits."""
+    stored = des.load_calibration()
+    lo, hi = stored["fit_seeds"]
+    assert hi < 1 or lo > 200  # never the study's own days
+    assert des.fit_calibration() == stored
+    assert des._MODEL.calibration == stored["factors"]
+    assert des._MODEL.spread == {float(q): f for q, f in stored["spread"].items()}
+
+
+# --- Busy days ------------------------------------------------------------------------------------------------
+
+def test_a_busy_day_is_not_booked_so_tight_that_routine_waits_double():
+    """With 120 patients nothing fits by 19:30. Booking at about 100% of expected room time then made routine
+    waits more than twice the strong department's (27 vs 12 min on tuning seeds 1001-1030). Seeds outside the
+    study's 1-200."""
+    diffs = []
+    for seed in (1001, 1002, 1003):
+        day = build_day(B.day_config("high_volume", seed))
+        smart, strong = simulate_smart(day).metrics, simulate_traditional(day, des.STRONG).metrics
+        diffs.append(smart["avg_wait_min"] - strong["avg_wait_min"])
+        assert smart["overtime_min"] < strong["overtime_min"]  # the day still ends far sooner
+    assert sum(diffs) / len(diffs) < 5.0
+
+
+def test_routine_patients_delayed_by_emergencies_are_counted_against_the_same_day_without_them():
+    """Who pays for the emergencies: the same day and plan replayed without them, each routine patient compared."""
+    day = build_day(DesConfig(seed=5))
+    quiet = replace(day, emergencies=[])
+    for sim in (simulate_smart, lambda d: simulate_traditional(d, des.STRONG)):
+        calm = sim(quiet)
+        assert des.delayed_by_emergencies(calm, calm) == 0
+        assert des.delayed_by_emergencies(sim(day), calm) > 0  # four emergencies push someone back
+    row = B.run_day("normal", 5)
+    assert "routine_delayed_by_emergencies" in B.METRICS
+    for policy in ("smart", "typical", "strong"):
+        assert isinstance(row[policy]["routine_delayed_by_emergencies"], int)
+
+
 # --- CT downtime --------------------------------------------------------------------------------------------------
 
 def test_no_patient_is_started_in_a_room_while_it_is_down():

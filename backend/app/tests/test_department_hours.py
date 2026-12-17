@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from sqlalchemy import select
 
-from app.models import ExaminationOrder
+from app.models import ExaminationOrder, SchedulePlan
 from app.scheduler.emergency import STAFF_CALL_IN_MIN
 from app.services.clock import sim_now
 from app.tests.conftest import seed
@@ -41,6 +41,21 @@ def test_opening_hours_drive_overtime_utilisation_and_the_booking(day, api, db):
         _hours(api, 480, 1200)
     seed(start=600.0, seed_=3)
     assert _first_booking(db) < 540  # default hours: booking from 08:00
+
+
+def _booking_reason(db) -> str:
+    db.expire_all()
+    return db.scalars(select(SchedulePlan).where(SchedulePlan.kind == "baseline").order_by(SchedulePlan.id.desc())).first().reason
+
+
+def test_a_day_that_does_not_fit_tells_the_approver_when_its_plan_ends(engine, db):
+    # A busy list is booked at P50 x 1.15 and runs past the target rather than being crammed (which doubled waits):
+    # the person approving the booking plan sees that it does not fit, and can move patients or extend the session.
+    seed("high_volume", n=120, start=480.0, seed_=3)
+    reason = _booking_reason(db)
+    assert "P50 x 1.15" in reason and "does not fit by 19:30" in reason, reason
+    seed()
+    assert "does not fit" not in _booking_reason(db)
 
 
 def _first_booking(db) -> float:

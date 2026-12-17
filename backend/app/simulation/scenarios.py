@@ -16,7 +16,7 @@ from app.core import catalog as C
 from app.core.config import get_settings
 from app.core.permissions import ROLE_PERMISSIONS, Role
 from app.core.security import hash_password
-from app.core.timeutil import today_local
+from app.core.timeutil import clock, today_local
 from app.models import (
     AmbulanceEvent, CTMachine, CTProtocol, EmergencyCase, ExaminationOrder, Hospital, IdempotencyRecord,
     IntegrationMessage, MachineCapability, Notification, OperationalEvent, Patient, PerformedProcedureStep,
@@ -254,11 +254,14 @@ def reset_day(db: Session, *, scenario: str = "normal", seed: int | None = None,
                         lane_rooms=C.lane_rooms(specs, exam.preferred_lane)))
     sol, slack = pack_day(jobs, machines, opening, target_end=target_end)  # planned room time = P50 x slack
     sol.status = "BASELINE_GREEDY"
+    end = max((p.end for p in sol.placements), default=opening)
+    overrun = (f"; the list does not fit by {clock(target_end)}: the plan ends at {clock(end)}, so move patients "
+               f"or extend the session") if end > target_end + 1e-6 else ""
     state = OpsState(now=now, machines=machines, jobs=jobs, exams={e.id: e for e, _ in exams}, specs=specs,
                      op_start=opening, op_end=hours.closing_min)
     plan = S.create_plan(db, state=state, sol=sol, kind="baseline", user=radtech,
                          reason=f"Baseline booking plan — {n} synthetic patients, predicted-duration packing "
-                                f"(P50 x {slack:.2f})")
+                                f"(P50 x {slack:.2f}){overrun}")
     S.approve(db, plan_id=plan.id, user=radtech, expected_version=0, now=now,
               comment="Baseline booking approved (synthetic seed)")
     for exam, ex in exams:

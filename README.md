@@ -120,7 +120,7 @@ radiographer (the demo admin account holds every permission). The accounts are l
 </table>
 
 <p align="center">
-  <img src="docs/images/benefit-study.webp" width="100%" alt="Measured benefit across 200 simulated days per scenario: on a normal day against a strong traditional department, emergency door-to-CT minus 1.3 minutes, average wait minus 3.1 minutes and overtime minus 36.3 minutes, each with its 95 percent interval, share of better days and single-day dots, and a table splitting the gain over a typical department into process changes and the software's part.">
+  <img src="docs/images/benefit-study.webp" width="100%" alt="Measured benefit across 200 simulated days per scenario: on a normal day against a strong traditional department, emergency door-to-CT minus 1.4 minutes, average wait minus 3.9 minutes and overtime minus 37.0 minutes, each with its 95 percent interval and share of better days; a table with single-day dots per metric, including routine patients delayed by emergencies, and a table splitting the gain over a typical department into process changes and the software's part.">
   <br><sub><b>Digital Twin: measured benefit.</b> 200 simulated days per scenario against a strong traditional department that already made every change possible without software. Synthetic data; details in <a href="docs/BENEFIT.md">docs/BENEFIT.md</a>.</sub>
 </p>
 
@@ -211,19 +211,24 @@ registers transfers from the referral call, all without software.
 
 | Mean per day | Strong traditional | Smart CT Flow | Difference (95% CI) |
 |---|---:|---:|---:|
-| Average wait | 11.3 min | **8.1 min** | −3.1 (−3.6 to −2.7) |
-| Long waits (P90) | 27.8 min | **19.4 min** | −8.4 (−9.6 to −7.2) |
-| Overtime after 20:00 | 36.3 min | **0.0 min** | −36.3 (−44.2 to −29.2) |
-| Emergency door-to-CT | 11.7 min | **10.5 min** | −1.3 (−1.6 to −1.0) |
-| Transfer arrival-to-CT | 24.9 min | **22.8 min** | −2.1 (−2.9 to −1.3) |
+| Average wait | 11.1 min | **7.2 min** | −3.9 (−4.3 to −3.5) |
+| Long waits (P90) | 27.6 min | **17.2 min** | −10.4 (−11.4 to −9.4) |
+| Overtime after 20:00 | 37.2 min | **0.2 min** | −37.0 (−45.2 to −29.7) |
+| Emergency door-to-CT | 11.6 min | **10.3 min** | −1.4 (−1.7 to −1.0) |
+| Transfer arrival-to-CT | 24.7 min | **22.3 min** | −2.3 (−3.2 to −1.5) |
+| Routine patients delayed > 5 min by emergencies | 18.5 | **17.1** | −1.4 (−2.8 to −0.1) |
 
 - **Most of the gain over a typical department comes from process changes, not the software**: of the
-  16.5 minutes faster emergency door-to-CT, 15.3 come from the prep bay, pre-alert and team briefing alone.
-- **Where it does not help:** on high-volume days (120 patients) the average wait is **16 min longer** than in
-  the strong department, and if real room times run 20% longer than predicted it is 8.9 min longer.
-- **The ranges need local data:** in the study the P80 / P90 ranges held for 69% / 84% of patients (targets
-  80% / 90%); live recalibration on synthetic days reaches 76–80% / 90–95%. A hospital must calibrate them on
-  its own room times.
+  16.7 minutes faster emergency door-to-CT, 15.4 come from the prep bay, pre-alert and team briefing alone.
+- **Busy days are a trade-off:** on high-volume days (120 patients) routine waits are 3.0 min shorter than in the
+  strong department and overtime is 198 instead of 380 minutes; booking tighter would trade waits for overtime.
+  Until 17 Dec 2026 the plan crammed such days and waits were **16 min longer**; see the change note in
+  [docs/BENEFIT.md](docs/BENEFIT.md).
+- **Where it does not help:** if real room times run 20% longer than the model predicts, routine waits are
+  2.9 min longer than in the strong department.
+- **The ranges need local data:** the study predicts with a calibration fitted on separate synthetic days, and
+  the P80 / P90 ranges hold for 81% / 91% of patients (targets 80% / 90%); uncalibrated they held 69% / 84%. A
+  hospital must calibrate them on its own room times.
 
 ## 📚 Documentation
 
@@ -485,13 +490,17 @@ environment), `SMARTCT_DICOM_ENABLED` / `_PORT` / `_AE_TITLE` / `_ALLOWED_AETS` 
 - The measured benefit (`docs/BENEFIT.md`) is simulation output on synthetic data, against traditional
   departments that are themselves models; its 95% intervals cover variation between simulated days, not how
   well the model matches a real department. Most of the gain over a typical department comes from process changes
-  a department can make without software (15 of the 16.5 minutes of emergency door-to-CT on a normal day). Against
-  a strong department that has them, the software's own effect is mainly on overtime (none on normal days, 73 vs
-  378 minutes on high-volume days); emergencies reach CT about 1.3 minutes sooner (better on 71–78% of days); routine
-  waits are about 3 minutes shorter on normal days but 16 minutes *longer* on high-volume days, and that gain
-  reverses if real durations run 20% longer than predicted. An earlier version of the study overstated the
-  emergency gain as about 10 minutes (corrected 16 Dec 2026; see the note in `docs/BENEFIT.md`). The simulation
-  plans with the uncalibrated baseline model, whose P80/P90 ranges held 69% / 84% of the time.
+  a department can make without software (15.4 of the 16.7 minutes of emergency door-to-CT on a normal day).
+  Against a strong department that has them, the software's own effect is largest on overtime (about none on
+  normal days, 198 vs 380 minutes on high-volume days, but more than the strong department on 24 of 800 days);
+  routine waits are 3–5 minutes shorter in every scenario and emergencies reach CT about 1.4 minutes sooner (better
+  on 72–79% of days), without pushing more routine patients back. Busy days trade waits against overtime, and the
+  P50 × 1.15 booking floor that sets the balance is a judgment call. The waits gain reverses if real durations run
+  20% longer than the calibrated model predicts. The simulation predicts with a calibration fitted on separate
+  synthetic days (P80/P90 held 81% / 91%; uncalibrated 69% / 84%): it assumes the department has calibrated on
+  its own history. Earlier versions overstated the emergency gain as about 10 minutes (corrected 16 Dec 2026)
+  and showed 16 minutes *longer* waits on busy days from a cramming rule (fixed 17 Dec 2026); see the notes in
+  `docs/BENEFIT.md`.
 - Pre-alerts are typed in by staff: no ambulance, GPS or EMS system is connected, and the ETA error is synthetic.
   In the live simulation a pre-alert alone shortened door-to-CT by a median 0.4 min (better on 11 of 18 paired
   days, once 6 min worse); with the IV line and screen done before arrival by 8.4 min, a gain that comes mostly from

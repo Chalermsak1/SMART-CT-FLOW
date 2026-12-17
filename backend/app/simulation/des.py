@@ -18,11 +18,18 @@ from __future__ import annotations
 
 import heapq
 import itertools
+import json
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 
 import numpy as np
 
-from app.ai.duration import BaselineDurationModel, DurationInput
+from app.ai.duration import (
+    BaselineDurationModel,
+    DurationInput,
+    baseline_spread,
+    protocol_factors,
+)
 from app.ai.eta import EtaPrediction, internal_prep, predict_eta
 from app.core import catalog as C
 from app.scheduler.emergency import analyse
@@ -171,15 +178,63 @@ class DesResult:
 
 
 _SPECS = C.default_machine_specs()
-_MODEL = BaselineDurationModel(_SPECS)
+# The simulation predicts like the live system after it has recalibrated from completed scans (services.predictions
+# .recalibrate): per-protocol P50 factors and conformal P80/P90 spread, fitted on earlier synthetic days whose seeds
+# are outside the benefit study's (fit_calibration; stored so every process plans with the same model).
+CALIBRATION_FILE = Path(__file__).with_name("duration_calibration.json")
+CALIBRATION_FIT_SEEDS = (1001, 1030)  # normal days, the same tuning range as the day-plan slack rule
+
+
+def load_calibration() -> dict | None:
+    return json.loads(CALIBRATION_FILE.read_text()) if CALIBRATION_FILE.exists() else None
+
+
+def _model(cal: dict | None) -> BaselineDurationModel:
+    if not cal:
+        return BaselineDurationModel(_SPECS)
+    return BaselineDurationModel(_SPECS, calibration=cal["factors"], spread={float(q): f for q, f in cal["spread"].items()})
+
+
+_MODEL = _model(load_calibration())
+
+
+def _input(ex: SynthExam, mid: str, *, iv_in_room: bool) -> DurationInput:
+    return DurationInput(protocol=ex.protocol, contrast=ex.contrast, mobility=ex.patient.mobility,
+                         category=ex.patient.category, isolation=ex.patient.isolation, machine_id=mid,
+                         iv_in_room=iv_in_room, emergency_type=ex.emergency_type,
+                         prior_room_min=ex.patient.prior_room_min, weight_kg=ex.patient.weight_kg)
 
 
 def _pred(ex: SynthExam, mid: str, *, iv_in_room: bool) -> tuple[float, float, float]:
-    p = _MODEL.predict(DurationInput(protocol=ex.protocol, contrast=ex.contrast, mobility=ex.patient.mobility,
-                                     category=ex.patient.category, isolation=ex.patient.isolation, machine_id=mid,
-                                     iv_in_room=iv_in_room, emergency_type=ex.emergency_type,
-                                     prior_room_min=ex.patient.prior_room_min, weight_kg=ex.patient.weight_kg))
+    p = _MODEL.predict(_input(ex, mid, iv_in_room=iv_in_room))
     return p.p50, p.p80, p.phases.get("pre_scan", {}).get("p50", 0.0)
+
+
+def fit_calibration(seeds: tuple[int, int] = CALIBRATION_FIT_SEEDS) -> dict:
+    """Fit the simulation's calibration on normal days `seeds` (inclusive), from the synthetic truth alone: every
+    scheduled patient's true room time in each room that can scan them, against the uncalibrated prediction. Same
+    rules as the live recalibration (protocol_factors, baseline_spread). JSON-native, as stored."""
+    prior = BaselineDurationModel(_SPECS)
+    ratios: dict[str, list[float]] = {}
+    xs, ys = [], []
+    for seed in range(seeds[0], seeds[1] + 1):
+        day = build_day(DesConfig(seed=seed))
+        for ex in day.exams:
+            iv = ex.iv_in_room(prep_bay=day.cfg.prep_bay)
+            for mid, spec in _SPECS.items():
+                ok, _ = C.compatibility(spec, protocol=ex.protocol, contrast=ex.contrast, category=ex.patient.category,
+                                        mobility=ex.patient.mobility, weight_kg=ex.patient.weight_kg)
+                if not ok:
+                    continue
+                x = _input(ex, mid, iv_in_room=iv)
+                y = ex.truth.occupancy(spec, ex.protocol, iv_in_room=iv)["total"]
+                ratios.setdefault(ex.protocol, []).append(y / prior.predict(x).p50)
+                xs.append(x)
+                ys.append(y)
+    factors = {p: round(f, 4) for p, f in sorted(protocol_factors(ratios).items())}
+    spread = baseline_spread(BaselineDurationModel(_SPECS, calibration=factors), xs, ys)
+    return {"fit_seeds": list(seeds), "n": len(ys), "factors": factors,
+            "spread": {str(q): round(f, 4) for q, f in sorted(spread.items())}}
 
 
 def make_item(ex: SynthExam, *, prep_bay: bool, unbriefed_extra: float = 0.0, bias: float = 1.0) -> DesItem:
@@ -599,6 +654,19 @@ def simulate_smart(day: Day) -> DesResult:
     return res
 
 
+# A routine patient counts as delayed by the emergencies when they enter the room more than this much later than on
+# the same day, with the same plan, without the emergencies.
+DELAYED_BY_EMERGENCY_MIN = 5.0
+
+
+def delayed_by_emergencies(res: DesResult, quiet: DesResult, *, threshold_min: float = DELAYED_BY_EMERGENCY_MIN) -> int:
+    """Routine patients the emergencies pushed back: `res` is the day, `quiet` the same day and plan without its
+    emergencies (same policy). Counts patients who entered the room more than `threshold_min` later, or not at all."""
+    calm = {r.key: r.room_in for r in quiet.records if not r.is_emergency}
+    late = sum(1 for r in res.records if not r.is_emergency and r.key in calm and r.room_in - calm[r.key] > threshold_min)
+    return late + sum(1 for k in res.unserved if k in calm)
+
+
 def compute_metrics(res: DesResult, n_transfers: int = 0, specs: dict[str, C.MachineSpec] | None = None) -> dict:
     recs = res.records
     routine = [r for r in recs if not r.is_emergency]
@@ -659,11 +727,7 @@ def prediction_coverage(day: Day, res: DesResult) -> dict:
         if r.is_emergency:
             continue
         ex = by[r.key]
-        p = _MODEL.predict(DurationInput(protocol=ex.protocol, contrast=ex.contrast, mobility=ex.patient.mobility,
-                                         category=ex.patient.category, isolation=ex.patient.isolation,
-                                         machine_id=r.machine, iv_in_room=ex.iv_in_room(prep_bay=day.cfg.prep_bay),
-                                         emergency_type=ex.emergency_type, prior_room_min=ex.patient.prior_room_min,
-                                         weight_kg=ex.patient.weight_kg))
+        p = _MODEL.predict(_input(ex, r.machine, iv_in_room=ex.iv_in_room(prep_bay=day.cfg.prep_bay)))
         out["duration_n"] += 1
         out["duration_p80"] += int(r.occupancy <= p.p80 + 1e-9)
         out["duration_p90"] += int(r.occupancy <= p.p90 + 1e-9)

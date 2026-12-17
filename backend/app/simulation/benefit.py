@@ -33,17 +33,20 @@ import multiprocessing
 import os
 import time
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 
 from app.core.config import get_settings
 from app.simulation.des import (
+    DELAYED_BY_EMERGENCY_MIN,
     STRONG,
     TYPICAL,
     DesConfig,
     DesResult,
     build_day,
+    delayed_by_emergencies,
     prediction_coverage,
     simulate_smart,
     simulate_traditional,
@@ -67,6 +70,10 @@ METRICS: dict[str, dict] = {
     "p90_wait_min": {"label": "Long waits (P90)", "unit": "min", "lower_is_better": True},
     "overtime_min": {"label": "Overtime after 20:00", "unit": "min", "lower_is_better": True},
     "transfer_arrival_to_ct_min": {"label": "Transfer arrival-to-CT", "unit": "min", "lower_is_better": True},
+    # Who pays for the emergencies: routine patients entering the room more than 5 min later than on the same day and
+    # plan replayed without them (des.delayed_by_emergencies).
+    "routine_delayed_by_emergencies": {"label": f"Routine patients delayed > {DELAYED_BY_EMERGENCY_MIN:.0f} min by emergencies",
+                                       "unit": "patients", "lower_is_better": True},
 }
 
 # Prediction-error sensitivity: true durations scaled, the prediction model left as it is.
@@ -98,20 +105,26 @@ def _r(v: float | None) -> float | None:
     return None if v is None else round(float(v), 2)
 
 
-def _metrics(res: DesResult) -> dict:
-    return {k: _r(res.metrics.get(k)) for k in METRICS} | {"unserved": len(res.unserved)}
+def _metrics(res: DesResult, quiet: DesResult) -> dict:
+    return ({k: _r(res.metrics.get(k)) for k in METRICS} | {"unserved": len(res.unserved)}
+            | {"routine_delayed_by_emergencies": delayed_by_emergencies(res, quiet)})
 
 
 def run_day(scenario: str, seed: int, *, bias: float = 1.0) -> dict:
-    """One synthetic day, three policies on the same patients. JSON-native, so a stored row compares equal."""
+    """One synthetic day, three policies on the same patients. JSON-native, so a stored row compares equal.
+
+    Each policy also replays the day without its emergencies (same patients, same plan) to count the routine patients
+    the emergencies pushed back."""
     cfg = day_config(scenario, seed, bias=bias)
     day = build_day(cfg)
+    quiet = replace(day, emergencies=[])
     smart = simulate_smart(day)
     return {
         "seed": seed,
         "downtime": list(cfg.downtime) if cfg.downtime else None,
-        "smart": _metrics(smart),
-        **{name: _metrics(simulate_traditional(day, base)) for name, base in BASELINES.items()},
+        "smart": _metrics(smart, simulate_smart(quiet)),
+        **{name: _metrics(simulate_traditional(day, base), simulate_traditional(quiet, base))
+           for name, base in BASELINES.items()},
         "coverage": prediction_coverage(day, smart),
     }
 

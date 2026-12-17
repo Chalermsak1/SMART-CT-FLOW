@@ -124,7 +124,9 @@ def test_day_plan_turns_spare_hours_into_slack_but_never_plans_past_the_target()
     end, slack = day(60)
     assert slack == C.DAY_PLAN_SLACKS[0] and end <= C.DAY_PLAN_TARGET_END_MIN  # light day: the most slack
     end, slack = day(140)
-    assert slack == C.DAY_PLAN_SLACKS[-1]  # a full day keeps the tightest packing
+    # A day that cannot fit by the target is not crammed below P50 x 1.15: booking at about 100% of expected room
+    # time doubled routine waits on high-volume days and still ran late. The plan runs past the target instead.
+    assert slack == pytest.approx(1.15) and end > C.DAY_PLAN_TARGET_END_MIN
     fits = [s for s in C.DAY_PLAN_SLACKS if s < C.DAY_PLAN_SLACKS[0]]
     for n in range(80, 140, 4):  # in between: the largest slack whose plan still ends by the target
         end, slack = day(n)
