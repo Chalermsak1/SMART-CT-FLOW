@@ -223,3 +223,21 @@ def test_emergencies_keep_priority_when_the_first_solver_stage_times_out(monkeyp
             return sum(pl[j.exam_id].scan_start - j.door_at for j in ems)
 
         assert total(sol) <= total(greedy) + 1.0 * len(ems) + 0.5, (k, sol.status, total(sol), total(greedy))
+
+
+def test_an_emergency_is_not_approved_onto_a_room_that_broke_after_the_proposal(day, api):
+    """Hazard H-04: the room recommended for an emergency goes down while the proposal waits for approval."""
+    act = api("radtech", "GET", "scheduler/plans/active").json()["version"]
+    case = api("er.staff", "POST", "emergencies", json={"emergency_type": "stroke"})
+    assert case.status_code == 201, case.text
+    case = case.json()
+    room = case["recommended_machine"]
+    down = api("radtech", "PUT", f"machines/{room}/status", json={"status": "down", "reason": "tube fault"})
+    assert down.status_code == 200, down.text
+
+    r = api("radiologist", "POST", f"emergencies/{case['id']}/approve", json={"expected_active_version": act})
+    assert r.status_code == 422 and r.json()["error"]["code"] == "safety_violation", r.text
+    assert room in r.json()["error"]["message"]
+    after = api("radtech", "GET", f"emergencies/{case['id']}").json()
+    assert after["status"] != "approved"
+    assert api("radtech", "GET", "scheduler/plans/active").json()["version"] == act  # nothing committed

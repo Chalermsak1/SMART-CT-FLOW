@@ -44,3 +44,44 @@ def test_audit_trail_records_decisions(day, api):
     rows = api("admin", "GET", "audit?action=schedule").json()["items"]
     actions = {r["action"] for r in rows}
     assert {"schedule.proposed", "schedule.approved"} <= actions, actions
+
+
+def test_only_authorised_staff_set_clinical_priority_or_approve_an_emergency(day, api, db):
+    """Hazards H-06 and H-14: clinical priority and emergency routing are decided by authorised staff only."""
+    from sqlalchemy import select
+
+    from app.models import ExaminationOrder
+
+    ex = db.scalars(select(ExaminationOrder).where(ExaminationOrder.status == "scheduled",
+                                                   ExaminationOrder.is_emergency.is_(False))).first()
+    body = {"priority": 1, "reason": "clinical review"}
+    for role in ("radtech", "nurse", "er.staff", "coordinator.a", "analyst"):
+        assert api(role, "PUT", f"examinations/{ex.id}/priority", json=body).status_code == 403, role
+    assert api("radiologist", "PUT", f"examinations/{ex.id}/priority", json={"priority": 1}).status_code == 422  # reason
+    assert api("radiologist", "PUT", f"examinations/{ex.id}/priority", json=body).status_code == 200
+
+    act = api("radtech", "GET", "scheduler/plans/active").json()["version"]
+    case = api("er.staff", "POST", "emergencies", json={"emergency_type": "stroke"}).json()
+    for role in ("er.staff", "nurse", "coordinator.a", "analyst"):
+        r = api(role, "POST", f"emergencies/{case['id']}/approve", json={"expected_active_version": act})
+        assert r.status_code == 403, role
+    assert api("radtech", "GET", f"emergencies/{case['id']}").json()["status"] == "proposed"
+
+
+def test_production_refuses_the_published_password_and_a_missing_or_short_secret(monkeypatch):
+    """Hazard H-14: a production server must not start with the demo password or a weak token secret."""
+    import pytest
+
+    from app.core.config import DEFAULT_DEMO_PASSWORD, Settings
+
+    for var in ("SMARTCT_JWT_SECRET", "SMARTCT_JWT_SECRET_FILE", "SMARTCT_DEMO_PASSWORD"):
+        monkeypatch.delenv(var, raising=False)
+    prod = {"_env_file": None, "environment": "production"}
+    own = "not-the-published-one"
+    with pytest.raises(ValueError, match="SMARTCT_DEMO_PASSWORD"):
+        Settings(**prod, jwt_secret="p" * 40, demo_password=DEFAULT_DEMO_PASSWORD)
+    with pytest.raises(ValueError, match="SMARTCT_JWT_SECRET must be set"):
+        Settings(**prod, demo_password=own)
+    with pytest.raises(ValueError, match="at least 32"):
+        Settings(**prod, jwt_secret="too-short", demo_password=own)
+    assert Settings(**prod, jwt_secret="p" * 40, demo_password=own).environment == "production"

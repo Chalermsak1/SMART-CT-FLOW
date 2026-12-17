@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from sqlalchemy import select
 
-from app.models import ScheduleAssignment, SchedulePlan
+from app.models import ExaminationOrder, Notification, ScheduleAssignment, SchedulePlan
 from app.models.schedule import ImmutableScheduleError
 
 
@@ -107,3 +107,26 @@ def test_assignments_and_plan_content_are_immutable(day, db):
     with pytest.raises(ImmutableScheduleError):
         db.delete(db.scalars(select(SchedulePlan).limit(1)).first())
         db.flush()
+
+
+def test_booked_patients_moved_ten_minutes_or_more_are_told(day, api, db):
+    """Hazard H-06: approving a re-plan must not move a booked patient's appointment without telling them."""
+    act = _active(api)["version"]
+    case = api("er.staff", "POST", "emergencies", json={"emergency_type": "stroke"})
+    assert case.status_code == 201, case.text
+    case = case.json()
+    ok = api("radiologist", "POST", f"emergencies/{case['id']}/approve", json={"expected_active_version": act})
+    assert ok.status_code == 200, ok.text
+    db.expire_all()
+    version = case["proposed_plan"]["version"]
+    told = {n.exam_id: n for n in db.scalars(select(Notification).where(Notification.kind == "appointment.changed")).all()
+            if n.payload.get("version") == version}  # a notice from the last hour is updated in place, not duplicated
+    rows = db.scalars(select(ScheduleAssignment).where(ScheduleAssignment.plan_id == case["proposed_plan"]["id"])).all()
+    booked = {a.exam_id: a for a in rows if not a.locked and a.shift_min is not None
+              and (ex := db.get(ExaminationOrder, a.exam_id)).category in ("OPD", "IPD") and not ex.is_emergency}
+    moved = {i for i, a in booked.items() if abs(a.shift_min) >= 10}
+    assert moved, "the emergency should displace booked patients in this scenario"
+    assert moved <= set(told)
+    for i in moved:
+        assert ("later" in told[i].title) == (booked[i].shift_min > 0)
+    assert not (set(booked) - moved) & set(told)  # small shifts are not announced

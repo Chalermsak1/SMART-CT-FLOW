@@ -239,6 +239,9 @@ registers transfers from the referral call, all without software.
 | [docs/HOSPITAL_FIT.md](docs/HOSPITAL_FIT.md) | Fitting it to a hospital: hours, rooms, adding a CT room, pre-alerts and readiness, importing room times |
 | [docs/DICOM.md](docs/DICOM.md) | CT scanner integration: Modality Worklist and MPPS |
 | [docs/DATA_SOURCES.md](docs/DATA_SOURCES.md) | Open data used for realism and interoperability checks |
+| [docs/INTENDED_USE.md](docs/INTENDED_USE.md) | What a clinical version would be for, who uses it, what it does not do, and what must happen before real patients (draft) |
+| [docs/HAZARD_LOG.md](docs/HAZARD_LOG.md) | 18 hazards with the controls and tests that check them, and 11 open actions (draft, not yet reviewed by a clinical safety officer) |
+| [docs/DATA_REQUEST.md](docs/DATA_REQUEST.md) | The data a hospital would be asked for, what each dataset answers, and how it is protected (draft) |
 
 ## 🚀 Quick start
 
@@ -481,6 +484,11 @@ environment), `SMARTCT_DICOM_ENABLED` / `_PORT` / `_AE_TITLE` / `_ALLOWED_AETS` 
 
 ## ⚠️ Known limitations
 
+- Not ready for patients. The draft [hazard log](docs/HAZARD_LOG.md) leaves six hazards at a level a clinical
+  safety officer would have to accept. Open gaps include: no escalation when an emergency routing waits for
+  approval, sign-out that does not revoke the session, fixed approver roles, no monitoring of how often
+  proposals are accepted unchanged, and an offline demo and simulated clock that a clinical build must
+  remove. No regulator has been asked whether it is a medical device ([INTENDED_USE.md](docs/INTENDED_USE.md)).
 - Synthetic data and a simulated clock throughout; models are trained and evaluated on synthetic data
   only. Emergency timing, mix and ages follow US emergency-department statistics (NHAMCS) and transfer
   routes follow OpenStreetMap road routing in one example region; neither is the deploying hospital's own
