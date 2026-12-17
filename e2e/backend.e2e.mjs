@@ -36,6 +36,18 @@ async function logout() {
   await page.getByRole('button', { name: 'Sign out' }).click();
 }
 const approvals = () => section(page, live, 'Schedule Approvals');
+/** Run fn with the simulated clock paused. The simulation keeps running otherwise, and a patient who starts between
+ *  a routing preview and its approval makes the server refuse the stale approval (409). That recovery is tested in
+ *  the radiologist step; the steps that use this test what comes after the approval. */
+async function withClockPaused(fn) {
+  const ctl = await apiLogin('radtech');
+  await apiCall(ctl, 'POST', 'simulation/pause');
+  try {
+    return await fn();
+  } finally {
+    await apiCall(ctl, 'POST', 'simulation/start');
+  }
+}
 const activeVersion = async () => Number((await text(approvals())).match(/Active schedule v(\d+)/)[1]);
 const toast = (re) => page.getByRole('region', { name: 'Notifications' }).getByText(re).first();
 
@@ -120,31 +132,35 @@ await step(page, 'radtech-emergency-commit', async () => {
   const clk0 = await text(page.locator('header span.num').first());
   await page.waitForTimeout(2500);
   ok(clk0 !== (await text(page.locator('header span.num').first())), 'server clock advancing in the header');
-  await live.getByRole('button', { name: 'Inject Emergency' }).click();
-  const em = page.getByRole('dialog').filter({ hasText: 'Register Emergency' });
-  await em.getByRole('radio', { name: /Trauma/ }).click();
-  await em.getByText('AI recommended').waitFor({ timeout: 30000 });
-  await em.getByRole('button', { name: 'Propose Re-Route' }).click();
-  const prop = page.getByRole('dialog').filter({ hasText: 'authorize routing' });
-  await prop.waitFor({ timeout: 30000 });
-  await prop.getByRole('button', { name: 'Approve & Commit' }).click();
-  await toast(/Trauma routed to CT-\d/).waitFor({ timeout: 15000 });
+  await withClockPaused(async () => {
+    await live.getByRole('button', { name: 'Inject Emergency' }).click();
+    const em = page.getByRole('dialog').filter({ hasText: 'Register Emergency' });
+    await em.getByRole('radio', { name: /Trauma/ }).click();
+    await em.getByText('AI recommended').waitFor({ timeout: 30000 });
+    await em.getByRole('button', { name: 'Propose Re-Route' }).click();
+    const prop = page.getByRole('dialog').filter({ hasText: 'authorize routing' });
+    await prop.waitFor({ timeout: 30000 });
+    await prop.getByRole('button', { name: 'Approve & Commit' }).click();
+    await toast(/Trauma routed to CT-\d/).waitFor({ timeout: 15000 });
+  });
   ok((await page.getByRole('dialog').filter({ hasText: 'authorize routing' }).count()) === 0, 'radtech approve & commit → routed, modal closed');
 });
 
 await step(page, 'prealert-hold-readiness-standdown', async () => {
-  await live.getByRole('button', { name: 'Inject Emergency' }).click();
-  const em = page.getByRole('dialog').filter({ hasText: 'Register Emergency' });
-  await em.getByRole('radio', { name: /Code Stroke/ }).click();
-  await em.getByRole('radio', { name: /Pre-alert \(on the way\)/ }).click();
-  await em.getByRole('radio', { name: '20 min' }).click();
-  await em.getByText('AI recommended').waitFor({ timeout: 30000 });
-  await em.getByRole('button', { name: 'Propose Re-Route' }).click();
-  const prop = page.getByRole('dialog').filter({ hasText: 'authorize routing' });
-  await prop.waitFor({ timeout: 30000 });
-  ok(/arriving ~\d\d:\d\d/.test(await text(prop)) && /IV line\s*Pending/.test(await text(prop)), 'pre-alert proposal shows the expected arrival and the open readiness items');
-  await prop.getByRole('button', { name: 'Approve & Commit' }).click();
-  await toast(/held for arrival ~\d\d:\d\d/).waitFor({ timeout: 15000 });
+  await withClockPaused(async () => {
+    await live.getByRole('button', { name: 'Inject Emergency' }).click();
+    const em = page.getByRole('dialog').filter({ hasText: 'Register Emergency' });
+    await em.getByRole('radio', { name: /Code Stroke/ }).click();
+    await em.getByRole('radio', { name: /Pre-alert \(on the way\)/ }).click();
+    await em.getByRole('radio', { name: '20 min' }).click();
+    await em.getByText('AI recommended').waitFor({ timeout: 30000 });
+    await em.getByRole('button', { name: 'Propose Re-Route' }).click();
+    const prop = page.getByRole('dialog').filter({ hasText: 'authorize routing' });
+    await prop.waitFor({ timeout: 30000 });
+    ok(/arriving ~\d\d:\d\d/.test(await text(prop)) && /IV line\s*Pending/.test(await text(prop)), 'pre-alert proposal shows the expected arrival and the open readiness items');
+    await prop.getByRole('button', { name: 'Approve & Commit' }).click();
+    await toast(/held for arrival ~\d\d:\d\d/).waitFor({ timeout: 15000 });
+  });
   const board = section(page, live, 'Emergency board');
   const row = board.locator('li').filter({ hasText: 'Pre-alert · ambulance' }).filter({ hasText: 'room held' }).first();
   await row.waitFor({ timeout: 15000 });
