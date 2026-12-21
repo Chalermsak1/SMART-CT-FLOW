@@ -1,0 +1,174 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="478" viewBox="0 0 1280 478" role="img" aria-labelledby="t d">
+  <title id="t">A referral, from phone call to scanner</title>
+  <desc id="d">A five-step cartoon of a synthetic referral. 1: the referral is accepted by phone, with the accepting doctor named. 2: a ready-made message asking for weight, kidney function, contrast allergy and IV line is copied into the chat staff already use; nothing is sent by the system. 3: the reply is pasted in, read by fixed rules with no AI, and a person ticks only the items they have read; the IV line stays not known. 4: the readiness card shows each item as not known, reported or checked, with who said it and how. 5: on arrival the items are compared with the paper original: the allergy matches, the weight differs, and the radiologist decides.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#F3F8FE"/><stop offset="1" stop-color="#EAF7F6"/></linearGradient>
+  </defs>
+  <style>
+    text { font-family: Inter, 'Segoe UI', -apple-system, BlinkMacSystemFont, 'Noto Sans Thai', 'Leelawadee UI', Tahoma, Helvetica, Arial, sans-serif; }
+    .card { animation: hl 17.5s infinite; }
+    .nudge { animation: nudge 1s ease-in-out infinite alternate; }
+    .flow { animation: flow 0.9s linear infinite; }
+    .ring { animation: ring 1.2s ease-out infinite; } .ring2 { animation-delay: 0.3s; }
+    .pop1, .pop5a, .pop5b, .pop5c, .tk1, .tk2, .tk3 { transform-box: fill-box; transform-origin: center; }
+    .pop1 { animation: pop1 17.5s infinite; }
+    .press2 { transform-box: fill-box; transform-origin: center; animation: press2 17.5s infinite; }
+    .plane { opacity: 0; animation: plane 17.5s infinite; }
+    .sent { animation: sent 17.5s infinite; }
+    .cursor { opacity: 0; animation: cursor 17.5s ease-in-out infinite; }
+    .tk1 { animation: tk1 17.5s infinite; } .tk2 { animation: tk2 17.5s infinite; } .tk3 { animation: tk3 17.5s infinite; }
+    .nk { opacity: 0; animation: nk 17.5s infinite; }
+    .rp { animation: rp 17.5s infinite; }
+    .pop5a { animation: pop5a 17.5s infinite; } .pop5b { animation: pop5b 17.5s infinite; } .pop5c { animation: pop5c 17.5s infinite; }
+    .shake { transform-box: fill-box; transform-origin: 50% 10%; animation: shake 1.4s ease-in-out infinite; }
+    @keyframes hl { 0%, 18% { stroke: #0B6BCB; stroke-width: 3.5px; } 21%, 100% { stroke: #D6E6F5; stroke-width: 2px; } }
+    @keyframes nudge { from { transform: translateX(-2px); } to { transform: translateX(3px); } }
+    @keyframes flow { to { stroke-dashoffset: -18; } }
+    @keyframes ring { 0% { opacity: 0; } 30% { opacity: 1; } 100% { opacity: 0; } }
+    @keyframes pop1 { 0%, 3% { transform: scale(0); } 7% { transform: scale(1.12); } 9%, 100% { transform: scale(1); } }
+    @keyframes press2 { 0%, 24%, 27%, 100% { transform: scale(1); } 25.5% { transform: scale(0.88); } }
+    @keyframes plane { 0%, 26% { opacity: 0; transform: translate(0, 0); } 27% { opacity: 1; transform: translate(0, 0); } 33% { opacity: 1; transform: translate(62px, -78px); } 34.5%, 100% { opacity: 0; transform: translate(62px, -78px); } }
+    @keyframes sent { 0%, 33% { opacity: 0; } 35%, 100% { opacity: 1; } }
+    @keyframes cursor { 0%, 40% { opacity: 0; transform: translate(40px, 60px); } 42% { opacity: 1; transform: translate(0, 0); } 46% { transform: translate(0, 22px); } 50% { transform: translate(0, 44px); } 54% { opacity: 1; transform: translate(70px, 86px); } 58%, 100% { opacity: 0; transform: translate(70px, 86px); } }
+    @keyframes tk1 { 0%, 43% { transform: scale(0); } 44.5%, 100% { transform: scale(1); } }
+    @keyframes tk2 { 0%, 47% { transform: scale(0); } 48.5%, 100% { transform: scale(1); } }
+    @keyframes tk3 { 0%, 51% { transform: scale(0); } 52.5%, 100% { transform: scale(1); } }
+    @keyframes nk { 0%, 61% { opacity: 1; } 63%, 100% { opacity: 0; } }
+    @keyframes rp { 0%, 61% { opacity: 0; } 63%, 100% { opacity: 1; } }
+    @keyframes pop5a { 0%, 82% { transform: scale(0); } 85% { transform: scale(1.1); } 86.5%, 100% { transform: scale(1); } }
+    @keyframes pop5b { 0%, 86% { transform: scale(0); } 89% { transform: scale(1.1); } 90.5%, 100% { transform: scale(1); } }
+    @keyframes pop5c { 0%, 90% { transform: scale(0); } 93% { transform: scale(1.08); } 94.5%, 100% { transform: scale(1); } }
+    @keyframes shake { 0%, 60%, 100% { transform: rotate(0); } 70% { transform: rotate(-14deg); } 80% { transform: rotate(12deg); } 90% { transform: rotate(-6deg); } }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+  </style>
+  <rect x="1" y="1" width="1278" height="476" rx="28" fill="url(#bg)" stroke="#D6E6F5" stroke-width="2"/>
+  <text x="640" y="46" text-anchor="middle" font-size="26" font-weight="800" fill="#0B2545">A referral, from phone call to scanner</text>
+  <text x="640" y="74" text-anchor="middle" font-size="15" fill="#475569">Synthetic example · no hospital system or chat app is connected · people confirm every item</text>
+
+  <g transform="translate(32 92)">
+    <rect class="card" style="animation-delay:0s" width="232" height="296" rx="22" fill="#FFFFFF" stroke="#D6E6F5" stroke-width="2"/>
+    <rect x="8" y="8" width="216" height="200" rx="16" fill="#F1F7FD"/>
+    
+    <rect x="16" y="56" width="84" height="12" rx="3" fill="#93C5FD"/>
+    <rect x="22" y="66" width="72" height="68" fill="#DBEAFE" stroke="#93C5FD" stroke-width="1.5"/>
+    <rect x="46" y="74" width="24" height="24" rx="5" fill="#FFFFFF"/><rect x="55" y="78" width="6" height="16" fill="#E11D48"/><rect x="50" y="83" width="16" height="6" fill="#E11D48"/>
+    <rect x="30" y="106" width="12" height="10" rx="2" fill="#FFFFFF"/><rect x="74" y="106" width="12" height="10" rx="2" fill="#FFFFFF"/><rect x="51" y="110" width="14" height="24" rx="2" fill="#60A5FA"/>
+    <text x="58" y="150" text-anchor="middle" font-size="11" font-weight="800" fill="#1E3A8A">HOSP-A</text>
+    <text x="58" y="163" text-anchor="middle" font-size="10" fill="#64748B">referring</text>
+    <path class="flow" d="M100 92 C114 66 130 64 146 84" fill="none" stroke="#0B6BCB" stroke-width="2.5" stroke-dasharray="5 4" stroke-linecap="round"/>
+    <rect x="148" y="52" width="46" height="80" rx="11" fill="#0B2545"/>
+    <rect x="153" y="60" width="36" height="60" rx="5" fill="#E0F2FE"/>
+    <text x="171" y="78" text-anchor="middle" font-size="8.5" font-weight="800" fill="#0B2545">TR-021</text>
+    <text x="171" y="90" text-anchor="middle" font-size="7.5" fill="#475569">calling…</text>
+    <circle cx="171" cy="106" r="8" fill="#16A34A"/><path transform="translate(171 106)" d="M-4 0 L-1 3 L4 -3" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <path class="ring" d="M200 70 q8 12 0 24" fill="none" stroke="#0B6BCB" stroke-width="2.5" stroke-linecap="round"/>
+    <path class="ring ring2" d="M207 62 q15 20 0 40" fill="none" stroke="#0B6BCB" stroke-width="2.5" stroke-linecap="round"/>
+    <g class="pop1"><rect x="16" y="172" width="200" height="28" rx="14" fill="#DCFCE7" stroke="#16A34A" stroke-width="1.5"/>
+    <circle cx="33" cy="186" r="8" fill="#16A34A"/><path transform="translate(33 186)" d="M-4 0 L-1 3 L4 -3" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="47" y="190.5" font-size="11.5" font-weight="800" fill="#14532D">Accepted · doctor named</text></g>
+    <circle cx="30" cy="235" r="13" fill="#0B6BCB"/>
+    <text x="30" y="240" text-anchor="middle" font-size="13.5" font-weight="800" fill="#FFFFFF">1</text>
+    <text x="52" y="240" font-size="15" font-weight="800" fill="#0B2545">Referral accepted</text>
+    <text x="18" y="262" font-size="12.5" fill="#475569">by phone, as today, with the</text><text x="18" y="281" font-size="12.5" fill="#475569">accepting doctor named</text>
+  </g>
+  <g transform="translate(278 92)">
+    <rect class="card" style="animation-delay:3.5s" width="232" height="296" rx="22" fill="#FFFFFF" stroke="#D6E6F5" stroke-width="2"/>
+    <rect x="8" y="8" width="216" height="200" rx="16" fill="#F1F7FD"/>
+    
+    <rect x="16" y="18" width="164" height="146" rx="10" fill="#FFFFFF" stroke="#B8D3EE" stroke-width="1.5"/>
+    <text x="26" y="37" font-size="11" font-weight="800" fill="#0B2545">ขอข้อมูล · TR-021</text>
+    <path d="M26 45 H170" stroke="#E2E8F0" stroke-width="1.5"/>
+    <text x="26" y="62" font-size="10.5" fill="#334155">น้ำหนัก: ____ กก.</text>
+    <text x="26" y="81" font-size="10.5" fill="#334155">eGFR: ____</text>
+    <text x="26" y="100" font-size="10.5" fill="#334155">แพ้สารทึบรังสี: มี / ไม่มี</text>
+    <text x="26" y="119" font-size="10.5" fill="#334155">IV: ____</text>
+    <g class="press2"><rect x="106" y="132" width="64" height="24" rx="12" fill="#0B6BCB"/>
+    <text x="138" y="148" text-anchor="middle" font-size="11.5" font-weight="800" fill="#FFFFFF">Copy</text></g>
+    <g class="plane"><path d="M140 128 l16 -6 l-5 16 l-3 -7 z" fill="#0B6BCB"/></g>
+    <rect x="182" y="34" width="36" height="28" rx="10" fill="#14B8A6"/><path d="M190 60 l-4 9 l10 -7 z" fill="#14B8A6"/>
+    <circle cx="192" cy="48" r="2.6" fill="#FFFFFF"/><circle cx="200" cy="48" r="2.6" fill="#FFFFFF"/><circle cx="208" cy="48" r="2.6" fill="#FFFFFF"/>
+    <text x="200" y="84" text-anchor="middle" font-size="9.5" font-weight="700" fill="#0F766E">your</text>
+    <text x="200" y="96" text-anchor="middle" font-size="9.5" font-weight="700" fill="#0F766E">chat</text>
+    <g class="sent"><rect x="183" y="104" width="36" height="18" rx="9" fill="#DCFCE7" stroke="#16A34A" stroke-width="1.2"/>
+    <text x="201" y="117" text-anchor="middle" font-size="9.5" font-weight="800" fill="#14532D">sent</text></g>
+    <text x="16" y="186" font-size="10.5" font-weight="700" fill="#0B6BCB">Nothing is sent by the system</text>
+    <circle cx="30" cy="235" r="13" fill="#0B6BCB"/>
+    <text x="30" y="240" text-anchor="middle" font-size="13.5" font-weight="800" fill="#FFFFFF">2</text>
+    <text x="52" y="240" font-size="15" font-weight="800" fill="#0B2545">Ask for what we need</text>
+    <text x="18" y="262" font-size="12.5" fill="#475569">a ready-made message, copied</text><text x="18" y="281" font-size="12.5" fill="#475569">into the chat already in use</text>
+  </g>
+  <g transform="translate(524 92)">
+    <rect class="card" style="animation-delay:7s" width="232" height="296" rx="22" fill="#FFFFFF" stroke="#D6E6F5" stroke-width="2"/>
+    <rect x="8" y="8" width="216" height="200" rx="16" fill="#F1F7FD"/>
+    
+    <rect x="14" y="16" width="204" height="152" rx="10" fill="#FFFFFF" stroke="#B8D3EE" stroke-width="1.5"/>
+    <text x="24" y="35" font-size="11" font-weight="800" fill="#0B2545">Reply pasted · TR-021</text>
+    <path d="M24 43 H208" stroke="#E2E8F0" stroke-width="1.5"/>
+    <rect x="24" y="50" width="16" height="16" rx="4" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.5"/><g class="tk1"><rect x="24" y="50" width="16" height="16" rx="4" fill="#0B6BCB"/><path transform="translate(32 58)" d="M-4 0 L-1 3 L4 -3" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g><text x="48" y="62" font-size="11" fill="#0B2545">น้ำหนัก: 72 กก.</text>
+    <rect x="24" y="72" width="16" height="16" rx="4" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.5"/><g class="tk2"><rect x="24" y="72" width="16" height="16" rx="4" fill="#0B6BCB"/><path transform="translate(32 80)" d="M-4 0 L-1 3 L4 -3" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g><text x="48" y="84" font-size="11" fill="#0B2545">eGFR: 85</text>
+    <rect x="24" y="94" width="16" height="16" rx="4" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.5"/><g class="tk3"><rect x="24" y="94" width="16" height="16" rx="4" fill="#0B6BCB"/><path transform="translate(32 102)" d="M-4 0 L-1 3 L4 -3" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g><text x="48" y="106" font-size="11" fill="#0B2545">แพ้สารทึบรังสี: ไม่มี</text>
+    <rect x="24" y="116" width="16" height="16" rx="4" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.5"/><text x="48" y="128" font-size="11" fill="#0B2545"><tspan fill="#94A3B8">IV: ____</tspan></text>
+    <rect x="134" y="117" width="74" height="16" rx="8" fill="#E2E8F0"/><text x="171" y="128.5" text-anchor="middle" font-size="9.5" font-weight="700" fill="#475569">not known</text>
+    <rect x="96" y="140" width="112" height="22" rx="11" fill="#16A34A"/>
+    <text x="152" y="155" text-anchor="middle" font-size="11" font-weight="800" fill="#FFFFFF">Save 3 items</text>
+    <g class="cursor"><path transform="translate(36 58)" d="M0 0 L0 15 L4 11 L7 18 L10 16.5 L7 10 L12 10 Z" fill="#0B2545" stroke="#FFFFFF" stroke-width="1.3" stroke-linejoin="round"/></g>
+    <text x="16" y="188" font-size="10.5" font-weight="700" fill="#0B6BCB">Fixed rules read it · no AI</text>
+    <circle cx="30" cy="235" r="13" fill="#0B6BCB"/>
+    <text x="30" y="240" text-anchor="middle" font-size="13.5" font-weight="800" fill="#FFFFFF">3</text>
+    <text x="52" y="240" font-size="15" font-weight="800" fill="#0B2545">Reply pasted in</text>
+    <text x="18" y="262" font-size="12.5" fill="#475569">a person ticks only what</text><text x="18" y="281" font-size="12.5" fill="#475569">they have read and checked</text>
+  </g>
+  <g transform="translate(770 92)">
+    <rect class="card" style="animation-delay:10.5s" width="232" height="296" rx="22" fill="#FFFFFF" stroke="#D6E6F5" stroke-width="2"/>
+    <rect x="8" y="8" width="216" height="200" rx="16" fill="#F1F7FD"/>
+    
+    <rect x="12" y="16" width="208" height="152" rx="10" fill="#FFFFFF" stroke="#B8D3EE" stroke-width="1.5"/>
+    <text x="22" y="35" font-size="11" font-weight="800" fill="#0B2545">Readiness · TR-021</text>
+    <path d="M22 43 H210" stroke="#E2E8F0" stroke-width="1.5"/>
+    <text x="22" y="64" font-size="11" font-weight="700" fill="#0B2545">Weight</text><g class="nk"><rect x="124" y="51" width="86" height="18" rx="9" fill="#E2E8F0"/><text x="167" y="64" text-anchor="middle" font-size="9.5" font-weight="800" fill="#475569">? Not known</text></g><g class="rp"><rect x="124" y="51" width="86" height="18" rx="9" fill="#FEF3C7" stroke="#F59E0B" stroke-width="1.2"/><text x="167" y="64" text-anchor="middle" font-size="9.5" font-weight="800" fill="#92400E">Reported · chat</text></g>
+    <text x="22" y="88" font-size="11" font-weight="700" fill="#0B2545">Kidney (eGFR)</text><g class="nk"><rect x="124" y="75" width="86" height="18" rx="9" fill="#E2E8F0"/><text x="167" y="88" text-anchor="middle" font-size="9.5" font-weight="800" fill="#475569">? Not known</text></g><g class="rp"><rect x="124" y="75" width="86" height="18" rx="9" fill="#FEF3C7" stroke="#F59E0B" stroke-width="1.2"/><text x="167" y="88" text-anchor="middle" font-size="9.5" font-weight="800" fill="#92400E">Reported · chat</text></g>
+    <text x="22" y="112" font-size="11" font-weight="700" fill="#0B2545">Contrast allergy</text><g class="nk"><rect x="124" y="99" width="86" height="18" rx="9" fill="#E2E8F0"/><text x="167" y="112" text-anchor="middle" font-size="9.5" font-weight="800" fill="#475569">? Not known</text></g><g class="rp"><rect x="124" y="99" width="86" height="18" rx="9" fill="#FEF3C7" stroke="#F59E0B" stroke-width="1.2"/><text x="167" y="112" text-anchor="middle" font-size="9.5" font-weight="800" fill="#92400E">Reported · chat</text></g>
+    <text x="22" y="136" font-size="11" font-weight="700" fill="#0B2545">IV line</text><rect x="124" y="123" width="86" height="18" rx="9" fill="#E2E8F0"/><text x="167" y="136" text-anchor="middle" font-size="9.5" font-weight="800" fill="#475569">? Not known</text>
+    <text x="22" y="158" font-size="9.5" fill="#64748B">each with who said it, how and when</text>
+    <text x="16" y="188" font-size="10.5" font-weight="700" fill="#0B6BCB">Same card for every role</text>
+    <circle cx="30" cy="235" r="13" fill="#0B6BCB"/>
+    <text x="30" y="240" text-anchor="middle" font-size="13.5" font-weight="800" fill="#FFFFFF">4</text>
+    <text x="52" y="240" font-size="15" font-weight="800" fill="#0B2545">The readiness card</text>
+    <text x="18" y="262" font-size="12.5" fill="#475569">what is known, who said it</text><text x="18" y="281" font-size="12.5" fill="#475569">and how: nothing is guessed</text>
+  </g>
+  <g transform="translate(1016 92)">
+    <rect class="card" style="animation-delay:14s" width="232" height="296" rx="22" fill="#FFFFFF" stroke="#D6E6F5" stroke-width="2"/>
+    <rect x="8" y="8" width="216" height="200" rx="16" fill="#F1F7FD"/>
+    
+    <path d="M16 22 H80 L96 38 V140 H16 Z" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/><path d="M80 22 V38 H96" fill="#E2E8F0" stroke="#CBD5E1" stroke-width="1.5"/>
+    <path d="M24 48 H70 M24 60 H86 M24 98 H80 M24 110 H86 M24 122 H62" stroke="#CBD5E1" stroke-width="3" stroke-linecap="round"/>
+    <text x="24" y="80" font-size="9.5" font-weight="800" fill="#0B2545">Weight 80 kg</text>
+    <text x="56" y="156" text-anchor="middle" font-size="10" font-weight="700" fill="#475569">paper original</text>
+    <path d="M100 66 H114 M110 62 l4 4 l-4 4 M114 82 H100 M104 78 l-4 4 l4 4" fill="none" stroke="#64748B" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <g class="pop5a"><rect x="120" y="24" width="98" height="42" rx="9" fill="#DCFCE7" stroke="#16A34A" stroke-width="1.5"/>
+    <text x="129" y="41" font-size="10.5" font-weight="800" fill="#14532D">Allergy</text>
+    <circle cx="134" cy="54" r="6" fill="#16A34A"/><path transform="translate(134 54)" d="M-4 0 L-1 3 L4 -3" fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><text x="144" y="58" font-size="10" font-weight="700" fill="#166534">matches</text></g>
+    <g class="pop5b"><rect x="120" y="76" width="98" height="42" rx="9" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.5"/>
+    <text x="129" y="93" font-size="10.5" font-weight="800" fill="#7F1D1D">Weight</text>
+    <text x="129" y="109" font-size="10" font-weight="700" fill="#991B1B">differs: 80 kg</text></g>
+    <g class="pop5c"><rect x="16" y="166" width="200" height="28" rx="14" fill="#0B6BCB"/>
+    <g class="shake"><path transform="translate(34 180)" d="M-6 4 H6 L4.5 1.5 V-2 C4.5 -5 2.5 -7 0 -7 C-2.5 -7 -4.5 -5 -4.5 -2 V1.5 Z M-2 6 C-1.5 8 1.5 8 2 6" fill="#FFFFFF"/></g>
+    <text x="48" y="184.5" font-size="11.5" font-weight="800" fill="#FFFFFF">Radiologist decides</text></g>
+    <circle cx="30" cy="235" r="13" fill="#0B6BCB"/>
+    <text x="30" y="240" text-anchor="middle" font-size="13.5" font-weight="800" fill="#FFFFFF">5</text>
+    <text x="52" y="240" font-size="15" font-weight="800" fill="#0B2545">Checked on arrival</text>
+    <text x="18" y="262" font-size="12.5" fill="#475569">compared with the paper;</text><text x="18" y="281" font-size="12.5" fill="#475569">the radiologist decides</text>
+  </g>
+  <g transform="translate(271 202)"><g class="nudge"><circle r="12" fill="#FFFFFF" stroke="#0B6BCB" stroke-width="2"/><path d="M-2.5 -5 L3 0 L-2.5 5" fill="none" stroke="#0B6BCB" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></g></g><g transform="translate(517 202)"><g class="nudge"><circle r="12" fill="#FFFFFF" stroke="#0B6BCB" stroke-width="2"/><path d="M-2.5 -5 L3 0 L-2.5 5" fill="none" stroke="#0B6BCB" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></g></g><g transform="translate(763 202)"><g class="nudge"><circle r="12" fill="#FFFFFF" stroke="#0B6BCB" stroke-width="2"/><path d="M-2.5 -5 L3 0 L-2.5 5" fill="none" stroke="#0B6BCB" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></g></g><g transform="translate(1009 202)"><g class="nudge"><circle r="12" fill="#FFFFFF" stroke="#0B6BCB" stroke-width="2"/><path d="M-2.5 -5 L3 0 L-2.5 5" fill="none" stroke="#0B6BCB" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></g></g>
+
+  <g transform="translate(32 404)">
+    <rect width="1216" height="54" rx="14" fill="#FFFFFF" stroke="#D6E6F5" stroke-width="2"/>
+    <text x="22" y="33" font-size="13.5" font-weight="800" fill="#0B2545">Every item has one of three answers:</text>
+    <rect x="290" y="16" width="22" height="22" rx="11" fill="#E2E8F0"/><text x="301" y="32" text-anchor="middle" font-size="13" font-weight="800" fill="#475569">?</text>
+    <text x="320" y="33" font-size="13" fill="#334155"><tspan font-weight="800" fill="#0B2545">Not known</tspan> nobody has said yet</text>
+    <circle cx="583" cy="27" r="11" fill="#FEF3C7" stroke="#F59E0B" stroke-width="1.5"/><circle cx="583" cy="27" r="4" fill="#F59E0B"/>
+    <text x="602" y="33" font-size="13" fill="#334155"><tspan font-weight="800" fill="#0B2545">Reported</tspan> someone said so (phone, chat, paper)</text>
+    <circle cx="935" cy="27" r="11" fill="#16A34A"/><path transform="translate(935 27)" d="M-4 0 L-1 3 L4 -3" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="954" y="33" font-size="13" fill="#334155"><tspan font-weight="800" fill="#0B2545">Checked</tspan> matched with the original</text>
+  </g>
+</svg>

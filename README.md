@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/banner.svg" width="100%" alt="Smart CT Flow: AI-assisted CT department orchestration. Predict room time, plan the day and route emergencies, with every schedule change approved by clinical staff. Synthetic data only; a prototype, not a medical device.">
+  <img src="docs/images/banner.svg" width="100%" alt="Smart CT Flow: AI-assisted CT department orchestration. Predict room time, plan the day and route emergencies, with every schedule change approved by clinical staff. An animated card shows the idea: the AI suggests routing a stroke to CT-2, waits for a person, then shows Approved by staff. Synthetic data only; a prototype, not a medical device.">
 </p>
 
 <p align="center">
@@ -17,65 +17,188 @@
 </p>
 
 <p align="center">
+  <a href="#-in-one-minute">In one minute</a> ·
   <a href="#-the-problem">The problem</a> ·
   <a href="#-what-it-does">What it does</a> ·
+  <a href="#-when-an-emergency-comes-in">Emergencies</a> ·
+  <a href="#-when-another-hospital-sends-a-patient">Referrals</a> ·
   <a href="#-meet-the-care-team">Care team</a> ·
   <a href="#-see-it-in-action">Screenshots</a> ·
-  <a href="#-how-it-works">How it works</a> ·
   <a href="#-what-the-simulation-shows">Evidence</a> ·
-  <a href="#-quick-start">Quick start</a> ·
-  <a href="docs/DEMO.md">Demo walkthrough</a>
+  <a href="#-words-we-use">Words we use</a> ·
+  <a href="#-quick-start">Quick start</a>
 </p>
 
 > [!WARNING]
-> **Synthetic data only. Not a medical device.** All patients, hospitals, routes and timings are
-> synthetic and pseudonymised. Clinical priorities and every schedule change must be set or approved
-> by authorised staff. There is **no** real GPS, hospital information system (HIS), traffic feed or
-> certified HL7 FHIR integration: the FHIR R4 endpoints are a mock adapter that produces FHIR-shaped
-> resources for demonstration. The DICOM worklist / MPPS gateway speaks standard DICOM and was tested with
-> the dcm4che, dcmtk and pynetdicom toolkits, **not with a real CT scanner**. This prototype is not
-> clinically validated.
+> **Synthetic data only. Not a medical device.** Every patient, hospital, route and time in this project is
+> made up by a computer (synthetic) and labelled with codes instead of names (pseudonymised). Clinical
+> priorities and every schedule change must be set or approved by authorised staff. There is **no** real GPS,
+> hospital information system (HIS), traffic feed, chat-app connection or certified HL7 FHIR integration: the
+> FHIR R4 endpoints are a mock adapter that produces FHIR-shaped resources for demonstration. The DICOM
+> worklist / MPPS gateway speaks standard DICOM and was tested with the dcm4che, dcmtk and pynetdicom toolkits,
+> **not with a real CT scanner**. This prototype is not clinically validated.
 
-**Smart CT Flow** is a hackathon prototype for running a two-scanner CT department (about 95 scheduled
-patients a day): a live orchestrator dashboard, a "before vs. after" digital twin and an AI predictor, backed
-by a FastAPI operations server with a constraint-programming scheduler, human-approved emergency
-re-routing, inter-hospital transfer tracking and Shadow Mode.
+## 🧭 In one minute
+
+A **CT scanner** takes detailed X-ray pictures of the inside of the body. A hospital's CT department has to fit
+two kinds of patients through its scanners at the same time: the ones **booked in advance**, and the ones
+**nobody booked**: a stroke from the emergency room, an ambulance on its way, a patient sent from another
+hospital.
+
+**Smart CT Flow** is a prototype web app that helps the CT team keep that day under control. It:
+
+- **estimates how long each patient will really need the scanner room**, as a range ("usually about 12 minutes,
+  rarely more than 16"), instead of giving everyone the same 15-minute slot;
+- **proposes the order of the day** and which of the two rooms each patient goes to;
+- **for an emergency, shows which room can take the patient sooner** and exactly who would have to wait, and by
+  how long;
+- **for a patient sent from another hospital, keeps one clear record** of what is already known about them, who
+  said it, and whether anyone has checked it against the original paperwork.
+
+**The software suggests; people decide.** Nothing in the schedule changes until an authorised person approves it,
+a scan that has started is never interrupted, and the AI never accepts a referral or makes a clinical decision.
+
+| ✅ It is | ❌ It is not |
+|---|---|
+| A working web app and server, tested end to end in a browser | Used with real patients, or a medical device |
+| A safe place to try ideas on made-up patients | Connected to LINE, HOSxP, RIS, PACS or a real CT scanner |
+| An assistant that proposes and explains | A system that decides or changes anything on its own |
+
+<details>
+<summary><b>🇹🇭 สรุปภาษาไทย</b></summary>
+<br>
+
+**Smart CT Flow** คือต้นแบบระบบช่วยบริหารงานห้อง CT สองห้อง (ประมาณ 95 รายต่อวัน) พัฒนาในงานแฮกกาธอน
+ใช้ข้อมูลสังเคราะห์ทั้งหมด และ**ไม่ใช่อุปกรณ์การแพทย์**
+
+- **คาดการณ์เวลาใช้ห้อง** ของผู้ป่วยแต่ละรายเป็นช่วงเวลา (เช่น "ปกติประมาณ 12 นาที ไม่ค่อยเกิน 16 นาที") แทนการให้ทุกคนใช้ช่องเวลาเท่ากัน 15 นาที
+- **เสนอแผนคิวทั้งวัน** แต่ทุกการเปลี่ยนแผนต้องให้หัวหน้านักรังสีการแพทย์หรือรังสีแพทย์อนุมัติก่อนเสมอ
+- **ผู้ป่วยฉุกเฉิน** (เช่น ผู้ป่วยโรคหลอดเลือดสมองที่รถพยาบาลแจ้งล่วงหน้า): ระบบเปรียบเทียบว่าห้อง CT ใดพร้อมเร็วกว่า
+  แสดงว่าผู้ป่วยรายใดจะต้องรอนานขึ้นเท่าไร และ**ไม่หยุดการสแกนที่กำลังทำอยู่**
+- **ผู้ป่วยส่งต่อจากโรงพยาบาลอื่น**: ระบบเตรียมข้อความขอข้อมูล (น้ำหนัก, ค่าการทำงานของไต eGFR, ประวัติแพ้สารทึบรังสี, สายน้ำเกลือ IV)
+  ให้คัดลอกไปส่งทางช่องทางที่ใช้อยู่แล้ว เช่น LINE หรือโทรศัพท์ แล้ววางคำตอบกลับเข้ามา โดยเจ้าหน้าที่เป็นผู้ติ๊กยืนยันทีละรายการ
+  ระบบ**ไม่ได้เชื่อมต่อ** LINE, HOSxP, RIS หรือ PACS และ AI ไม่รับผู้ป่วยหรือตัดสินใจทางคลินิกแทนคน
+- **การ์ดความพร้อม (readiness card)**: ข้อมูลแต่ละรายการมีสามสถานะ คือ *ไม่ทราบ*, *มีผู้แจ้ง* (บอกว่าใครแจ้งและแจ้งทางไหน)
+  และ *ตรวจสอบแล้ว* กับเอกสารต้นฉบับเมื่อผู้ป่วยมาถึง หากไม่ตรงกัน รังสีแพทย์เป็นผู้ตัดสินใจ และ "ไม่ทราบ" จะไม่ถูกนับเป็น "ไม่มี"
+- แต่ละบทบาทเห็นและทำได้เฉพาะส่วนของตน ทุกการกระทำถูกบันทึกไว้ในบันทึกที่แก้ไขหรือลบไม่ได้ และหน้าจอหลักใช้ได้ทั้งภาษาไทยและอังกฤษ
+- ผลจากการจำลองด้วยคอมพิวเตอร์ (ไม่ใช่การวัดในโรงพยาบาลจริง): เมื่อเทียบกับแผนกที่ปรับกระบวนการดีแล้ว เวลารอเฉลี่ยสั้นลงประมาณ 4 นาที
+  และงานล่วงเวลาในวันปกติแทบหมดไป ส่วนประโยชน์เมื่อเทียบกับแผนกทั่วไปนั้น ส่วนใหญ่มาจากการปรับวิธีทำงาน ไม่ใช่จากตัวซอฟต์แวร์
+- ขั้นต่อไปต้องทำร่วมกับโรงพยาบาลจริง: สังเกตการส่งต่อผู้ป่วยจริงหนึ่งเดือน, ศึกษาข้อมูลย้อนหลัง, ทดสอบการใช้งานกับเจ้าหน้าที่ และขออนุมัติจริยธรรมการวิจัย
+
+</details>
 
 ## 🩺 The problem
 
-A CT department serves two kinds of patients at once. There is the booked list: outpatients, ward and ICU
-patients. And there are the patients nobody booked: a stroke or trauma patient from the emergency
-department, an ambulance already on its way, a transfer from another hospital. Fixed 15-minute slots rarely
-match the time a patient really occupies the room; an IV line or a safety check done inside the scanner room
-leaves the scanner idle; and each emergency pushes the list back, coordinated by phone. Waits grow, the day
-runs late, and an emergency can end up waiting for a free room.
+Picture a CT department with two scanners and about 95 booked patients a day. The same three things go wrong
+again and again:
+
+1. **Fixed slots do not fit real patients.** Bookings usually give everyone the same slot, often 15 minutes. A
+   patient who walks in alone can be done well inside it; a patient from intensive care, with lines and a
+   ventilator, can need two or three. The list drifts, waits grow, and the day runs late.
+2. **The scanner waits for things that could happen outside it.** When an IV line is placed, or the safety
+   questions are asked, *inside* the scanner room, an expensive machine stands idle.
+3. **Urgent patients arrive by phone.** A stroke 20 minutes away, a trauma, a patient sent from another hospital.
+   Staff juggle calls to decide which room, who gets pushed back, and whether the patient is ready: *Is there an
+   IV line? What is the kidney function? Any allergy to contrast dye?* The answers come by phone, chat and paper,
+   and on arrival it is hard to tell what was actually confirmed and what was assumed.
+
+The result: long waits, overtime, and an emergency that can end up waiting for a free room.
 
 ## 💡 What it does
 
-| | What Smart CT Flow does | Who decides |
+| | In plain words | Who decides |
 |---|---|---|
-| ⏱️ **Predicts room time** | For each patient, how long they will occupy the room as a range (P50 / P80 / P90), from protocol, contrast, mobility and room; recalibrated from completed scans. | — |
-| 📅 **Plans the day** | A constraint-programming optimiser (OR-Tools CP-SAT) proposes each patient's room and order, packed from predicted times instead of fixed slots. | A chief radiographer or radiologist approves every schedule version |
-| 🚑 **Routes emergencies** | For a stroke, trauma or pre-alerted ambulance: compares rooms by predicted door-to-CT, shows who is delayed, holds the room and tracks a CT-readiness checklist (IV line, contrast screen, kidney function). | Radiologist or chief radiographer approves; an active scan is never interrupted |
-| 🏥 **Tracks transfers** | Simulated ambulance progress, arrival ETA and predicted CT-ready time; referrals as FHIR R4-shaped resources (mock adapter). | Transfer coordinators |
-| 🩻 **Connects to scanners** | A DICOM Modality Worklist and MPPS gateway lets a scanner report progress itself (tested with three DICOM toolkits, not a real scanner). | — |
-| 🔬 **Shows its evidence** | A digital twin and Shadow Mode compare it with traditional departments on the same synthetic patients, with 95% intervals. Shadow Mode never changes the live schedule. | — |
+| ⏱️ **Predicts room time** | Estimates how long each patient will occupy the room, as a range (P50 / P80 / P90: see [Words we use](#-words-we-use)), from the type of scan, contrast, mobility and room. It keeps learning from finished scans. | — |
+| 📅 **Plans the day** | Proposes each patient's room and order, using those estimates instead of fixed slots. A mathematical solver (OR-Tools CP-SAT) tries many orders and keeps the best. | The chief radiographer or a radiologist approves every version |
+| 🚑 **Routes emergencies** | Compares the two rooms for a stroke, trauma or pre-alerted ambulance, shows who would be delayed, holds the room and tracks the checklist (IV line, contrast questions, kidney test). | A radiologist or the chief radiographer approves; a scan in progress is never stopped |
+| 🏥 **Prepares referrals** | Writes the message asking the other hospital for what the CT team needs, reads the pasted reply with fixed rules, and keeps a readiness card per patient. | Staff tick each item; the radiologist decides when something does not match |
+| 🩻 **Talks to scanners** | Speaks DICOM, the standard language of CT scanners, so a scanner can report "started" and "finished" by itself (tested with simulators, not a real scanner). | — |
+| 🔬 **Shows its evidence** | A digital twin compares it with traditional departments on the same made-up patients. Shadow Mode runs beside real work and only reports what it would have done. | — |
+| 🖨️ **Works on a bad day** | A printable patient list for when the computers are down, Thai and English screens, and automatic sign-out on shared computers. | — |
+
+## 🚑 When an emergency comes in
+
+An ambulance calls ahead: a possible stroke, about 20 minutes away. Smart CT Flow compares the two rooms. Which
+one can start the scan sooner *without stopping anyone's scan in progress*? Which booked patients would be pushed
+back, and by how much? It shows its answer and its reasons, and then **it waits**. A radiologist or the chief
+radiographer reads the proposal and approves or rejects it. Once approved, the room is held for the arrival, the
+CT team is briefed, and the checklist is ticked off while the ambulance is still on the road.
 
 <p align="center">
-  <img src="docs/images/emergency-story.svg" width="100%" alt="Animated cartoon of the emergency path in four steps. 1: an ambulance brings a stroke patient, pre-alerted about 20 minutes away. 2: a robot helper suggests CT-2 because it is free sooner and no scan has to stop. 3: a radiologist presses Approve; nothing changes until a person approves. 4: a smiling CT scanner, CT-2, is held and ready while the scan in CT-1 continues.">
+  <img src="docs/images/emergency-story.svg" width="100%" alt="Animated cartoon of the emergency path in four steps over a timeline from 20 minutes before arrival to the ambulance arriving. 1, 20 minutes before arrival: an ambulance brings a stroke patient and pre-alerts the department. 2, seconds later: a robot helper suggests CT-2 because it is free sooner and no scan has to stop. 3, about a minute later: a radiologist presses Approve; nothing changes until a person approves. 4, when the ambulance arrives: a smiling CT scanner, CT-2, is held and ready while the scan in CT-1 continues.">
 </p>
+
+## 🏥 When another hospital sends a patient
+
+Patients referred from another hospital bring a different problem: **information**. Before a scan with contrast dye,
+the CT team needs a few facts: the patient's **weight**, **kidney function** (eGFR), any **past reaction to contrast**,
+and whether an **IV line** is in place. Today these arrive by phone, chat and paper, and when the patient arrives
+nobody can be sure what was confirmed and what was only assumed.
+
+Smart CT Flow assumes **no connection to any other hospital's system**: it works with the channels people
+already use.
+
+<p align="center">
+  <img src="docs/images/referral-journey.svg" width="100%" alt="Animated cartoon of a synthetic referral in five steps. 1: the referral is accepted by phone, with the accepting doctor named. 2: a ready-made message asking for weight, kidney function, contrast allergy and IV line is copied into the chat staff already use; nothing is sent by the system. 3: the reply is pasted in, read by fixed rules with no AI, and a person ticks only the items they have read; the IV line stays not known. 4: the readiness card shows each item as not known, reported or checked, with who said it and how. 5: on arrival the items are compared with the paper original: the allergy matches, the weight differs, and the radiologist decides. A legend explains the three answers: not known, reported, checked.">
+</p>
+
+1. **Accepted by phone, as today.** The receiving hospital records the acceptance and names the doctor who
+   accepted.
+2. **Ask for what we need.** The app writes a short message in Thai listing exactly what the CT team needs for
+   this patient's scan. Staff copy it into the chat or call they already use; **the app sends nothing itself**.
+3. **Paste the reply.** The answer is pasted back in, so nobody types it again. Fixed rules (not AI) pick out the
+   answers, and a person **ticks only the items they have actually read**. Anything left blank stays *not known*.
+4. **One card for everyone.** Each item on the patient's readiness card has one of three answers:
+   *Not known* (nobody has said yet), *Reported* (someone said so: who, how and when is recorded) or *Checked*
+   (compared with the original). **"Not known" is never treated as "no"**: an unanswered allergy question stays a
+   question.
+5. **Check on arrival.** When the patient arrives with the paper originals, a nurse or radiographer compares each
+   item. If something differs, both values are kept and the **radiologist decides**. The radiologist also decides
+   whether a scan already done elsewhere can be used or must be repeated (a reason is required to repeat).
+
+The other hospital's staff see their referral's status, but never the CT department's working record (Thailand's
+personal data law, PDPA: each person sees only what they need). The department can set its own rules (for
+example, whether a stroke scan waits for a kidney result) on a rules page for the radiologist, and see simple
+referral measures (how often information was missing or differed on arrival) computed from counts only.
 
 ## 🤝 Meet the care team
 
 <p align="center">
-  <img src="docs/images/care-team.svg" width="100%" alt="Animated cartoon of the care team, one character per synthetic demo account: chief radiographer (radtech) with a tablet, radiologist with a CT film, ER staff waving, nurse with an IV bag, transfer coordinator (coordinator.b) with a headset, analyst with a laptop chart, and administrator (admin) with a security shield.">
+  <img src="docs/images/care-team.svg" width="100%" alt="Animated cartoon of the care team, one character per synthetic demo account, who take turns to say what they do in a speech bubble. Chief radiographer (radtech) with a tablet: I run the queue and approve the day's plan. Radiologist with a CT film: I decide priorities and emergencies. ER staff waving: I raise emergencies; someone else approves. Nurse with an IV bag: I check what was said against the paper. Transfer coordinator (coordinator.b) with a headset: I send what we need and paste the reply in. Analyst with a laptop chart: I read the numbers, never patient details. Administrator (admin) with a security shield: I manage accounts and keep the audit.">
 </p>
 
-Each role has its own synthetic demo account, and the server enforces what each role may do: ER staff can
-register an emergency but not approve it, nurses and transfer coordinators cannot approve schedules, and the
-analyst sees pseudonymised data without clinical fields. Approval belongs to the radiologist and the chief
-radiographer (the demo admin account holds every permission). The accounts are listed under
-[Demo accounts](#-demo-accounts-synthetic).
+Each role has its own synthetic demo account, and **the server itself enforces** what each role may do; buttons a
+role may not use are disabled with an explanation.
+
+| Role (demo account) | Can | Cannot |
+|---|---|---|
+| Chief radiographer (`radtech`) | run the queue, approve schedules and emergency routing, record and check readiness | — |
+| Radiologist (`radiologist`) | set clinical priority, approve emergency routing, decide on differences and on imaging done elsewhere | — |
+| ER staff (`er.staff`) | register an emergency, report readiness from the ambulance or ER | approve it |
+| Nurse (`nurse`) | prep-bay tasks, record readiness and check it against the paper original | approve schedules, make clinical decisions |
+| Transfer coordinator (`coordinator.b` receiving, `coordinator.a` referring) | create, accept and track referrals; send the message and paste the reply (receiving side) | approve schedules; the referring side never sees the CT department's case record |
+| Analyst (`analyst`) | pseudonymised numbers, Shadow Mode, model training | see clinical details |
+| Administrator (`admin`) | everything in the demo, including accounts and the audit trail | — |
+
+Passwords and more detail: [Demo accounts](#-demo-accounts-synthetic).
+
+## 🔒 Promises the software keeps
+
+These are rules the **server** enforces, not just what the screens show, and automated tests check each one (the
+[hazard log](docs/HAZARD_LOG.md) names the tests behind every safety control).
+
+- **A scan that has started is never interrupted.** Emergencies wait for the room to finish, or take the other room.
+- **Nothing in the schedule changes until an authorised person approves it.** Every version is kept and an older
+  one can be restored.
+- **Shadow Mode never changes the real schedule.** It only reports what it would have done.
+- **The AI never accepts a referral or makes a clinical decision.** Replies are read by fixed rules and a person
+  confirms each item.
+- **"Not known" is never turned into "no".**
+- **Every action is recorded** (who, what, when it really happened and when it was typed in) in an audit trail that
+  cannot be edited or deleted, not even directly in the database.
+- **Each role sees only what it needs**, and another hospital never sees the CT department's record of its patient.
+- **Signing out ends the session on the server**, and an idle shared computer signs itself out (15 minutes by
+  default, set by the department).
 
 ## 📸 See it in action
 
@@ -143,6 +266,11 @@ radiographer (the demo admin account holds every permission). The accounts are l
 
 ## 🔄 How it works
 
+**In plain words:** orders and alerts come in → the app estimates each patient's room time → it proposes a plan →
+**a person approves it** → the rooms work through the plan → every finished scan teaches the estimates. Whenever
+something changes (an emergency, a broken scanner, a late ambulance), the loop runs again, and again a person
+approves.
+
 ```mermaid
 flowchart TD
     A["🗂️ Orders and<br/>pre-alerts"] --> B["⏱️ Predict<br/>room time"]
@@ -205,6 +333,13 @@ sequenceDiagram
 > Simulation on synthetic data: a model of a department, not a measurement in a hospital. Method, intervals
 > and caveats: [docs/BENEFIT.md](docs/BENEFIT.md).
 
+> [!TIP]
+> **How to read this.** A computer model of the department ran 200 made-up days twice: once the traditional way and
+> once with Smart CT Flow, with exactly the same patients. "Strong traditional" is a department that has already
+> made every improvement possible *without* software (an IV preparation area, pre-alerts sent straight to CT,
+> transfers registered from the first call). The last column is the difference; minus means better. The range in
+> brackets (the 95% interval) is where the true average difference very likely lies.
+
 A normal day (95 patients, 4 emergencies), 200 simulated days, compared with a **strong traditional
 department**: one that already places IV lines in a prep bay, sends pre-alerted emergencies straight to CT and
 registers transfers from the referral call, all without software.
@@ -229,6 +364,41 @@ registers transfers from the referral call, all without software.
 - **The ranges need local data:** the study predicts with a calibration fitted on separate synthetic days, and
   the P80 / P90 ranges hold for 81% / 91% of patients (targets 80% / 90%); uncalibrated they held 69% / 84%. A
   hospital must calibrate them on its own room times.
+
+## 📖 Words we use
+
+| Word | What it means here |
+|---|---|
+| **CT scan, CT room** | A CT scanner takes detailed X-ray pictures of the inside of the body. The demo department has two rooms: **CT-1** (fast lane) and **CT-2** (complex cases). |
+| **Room time** | How long a patient occupies the scanner room: getting on the table, the scan, getting off, and cleaning. |
+| **P50 / P80 / P90** | A range instead of one number. Half of similar patients are done within the **P50** time, 8 in 10 within **P80**, 9 in 10 within **P90**. |
+| **Door-to-CT** | Minutes from an emergency patient arriving at the hospital door to the start of the scan. Shorter matters most for strokes. |
+| **Pre-alert** | A call from an ambulance or another hospital *before* the patient arrives, so the room and the team can be ready. |
+| **Referral, transfer** | A patient sent from another hospital. The **referring** hospital sends; the **receiving** hospital accepts. |
+| **Contrast** | A dye injected into a vein so blood vessels and organs show clearly. It needs a few safety checks first. |
+| **eGFR** | A blood test result for how well the kidneys work; it matters before contrast. |
+| **IV line** | A thin tube in a vein, needed to inject contrast. Placing it *before* the room is free saves scanner time. |
+| **Readiness card** | The patient's checklist of these facts, each *Not known*, *Reported* (who said it, how, when) or *Checked* (against the original). |
+| **Prep bay** | An area outside the scanner room for IV lines and checks, so the scanner is not kept waiting. |
+| **Schedule version, approval, rollback** | Every plan is saved as a numbered version. A new one only takes effect when an authorised person approves it; an older one can be restored. |
+| **Shadow Mode** | Runs the planner beside real work and only reports what it would have done. It never changes anything. |
+| **Digital twin** | A computer model of the department, used to compare ways of working on the same made-up patients. |
+| **Synthetic, pseudonymised** | Synthetic: made up by a computer, no real person. Pseudonymised: shown with codes like `PX-G5E6` instead of names. |
+| **DICOM worklist (MWL) and MPPS** | The standard language CT scanners speak. The worklist is the scanner's to-do list; MPPS is the scanner reporting "started" and "finished". |
+| **HL7 FHIR** | A standard format for exchanging health records. Here it is a **mock**, not a certified connection. |
+| **CP-SAT (OR-Tools)** | A free mathematical solver from Google that searches many possible orders for the best plan. |
+| **Audit trail** | The record of who did what and when. Here it can only be added to, never edited or deleted. |
+| **PDPA** | Thailand's Personal Data Protection Act: collect and show only the personal data each person needs. |
+
+## 🚦 Where the project is
+
+| Stage | Status |
+|---|---|
+| Hackathon prototype: predictions, planning, emergency routing, transfers, scanner interface, evidence | ✅ Working, on synthetic data |
+| **Stage 0**: safety and usability fixes ("not known" answers, approval only after review, roles see only their part, happened vs entered times, an audit that cannot be edited, referral acceptance naming the doctor, "My work" per role, Thai/English, a clinical build without demo controls, a printable downtime list, automatic sign-out) | ✅ Done in software (December 2026) |
+| **Stage 1**: readiness card, check against the paper original, referral message out and reply in, imaging-done-elsewhere decision, department rules page, referral measures | ✅ Done in software (December 2026) |
+| **With a partner hospital**: a staff usability test ([USABILITY_TEST.md](docs/USABILITY_TEST.md)), one month observing real referrals ([OBSERVATION_PROTOCOL.md](docs/OBSERVATION_PROTOCOL.md)), a study of past data ([DATA_REQUEST.md](docs/DATA_REQUEST.md)), ethics approval | ⏳ Not started: needs a hospital |
+| **Before any real patient**: the open hazards closed or accepted by a clinical safety officer, the medical-device question answered, a clinical evaluation | ⏳ Not started |
 
 ## 📚 Documentation
 
@@ -290,10 +460,22 @@ switches to the **offline demo**: the original in-browser discrete-event simulat
 tabs. The header shows *Offline demo*; when a server becomes reachable it offers *Server available ·
 connect* (it never switches by itself).
 
+### Clinical build (no demo controls)
+
+```bash
+npm run build:clinical                     # UI in dist-clinical/: no simulation controls, offline demo or account list
+# API (backend/.env or the environment):
+SMARTCT_CLINICAL_MODE=true                 # refuses simulation controls; the clock runs at real speed
+SMARTCT_DEMO_PASSWORD=<your own password>  # the published demo password is refused
+```
+
+The clinical build hides everything meant only for demos. Until the app is connected to real events it still
+runs one synthetic day, at real speed and without a pause button; the footer says the data is synthetic.
+
 ## 👥 Demo accounts (synthetic)
 
 All accounts share `SMARTCT_DEMO_PASSWORD` (default `SmartCT-demo-2026`; change it for any shared
-deployment).
+deployment: in production and clinical mode the API refuses to start with the published one).
 
 | Username | Role | Typical use |
 |---|---|---|
@@ -389,7 +571,7 @@ Buttons a role may not use are disabled with an explanation; the server enforces
   See [`docs/BENEFIT.md`](docs/BENEFIT.md).
 - **Shadow Mode.** Runs the optimiser or a full-day replay beside operations on a read-only session guard
   (any write raises); compares outcomes; never commits a schedule.
-- **Platform.** 102 REST operations under `/api/v1`, 9 FHIR R4 operations and `/health`; WebSocket
+- **Platform.** 116 REST operations under `/api/v1`, 9 FHIR R4 operations and `/health`; WebSocket
   `/ws/operations` (JWT in the first message — never in the URL, topics, ping/pong), JWT + 7-role RBAC, audit trail (incl. denied attempts),
   idempotency keys, login rate limiting, request IDs, security headers, Alembic migrations
   (PostgreSQL; SQLite fallback), Redis pub/sub fan-out when configured (with per-process client presence,
@@ -455,12 +637,18 @@ third CT room (planned, scanned in, routed to, replayed by Shadow Mode, removabl
 sessions (HttpOnly cookie, CSRF token, WebSocket origin check),
 the room-time import (identifier refusal, later-data check, live recalibration from it), schema upgrades of an existing
 database (and, with `SMARTCT_TEST_POSTGRES_URL` pointing at a disposable PostgreSQL, the migrations on an empty
-one), and the benefit study (baselines, CT downtime, prediction error, coverage, interval statistics, and that the
-stored study still matches the code).
+one, including the audit log's append-only trigger), and the benefit study (baselines, CT downtime, prediction error,
+coverage, interval statistics, and that the stored study still matches the code). Stage 0–1 added tests for
+"not known" answers never becoming "no", server-side sign-out and the idle sign-out setting, the clinical mode,
+department rules, the readiness card (report, check against the original, radiologist acknowledgement, the case
+history on the department's clock), the referral message and the pasted reply (fixed-rule reader, nothing saved
+unconfirmed, wrong patient refused), referral measures, and referring hospitals refused the CT department's case
+record.
 
 Frontend: `npm test` (Vitest + Testing Library: WebSocket client, approval/rollback, Shadow Mode,
 downtime, priority and transfer controls, accuracy card, emergency board, Room free, Fit to your hospital,
-tab loading, chart data vs. simulation),
+tab loading, chart data vs. simulation, Thai/English, the clinical build, idle sign-out, the case dialog and
+readiness card, the referral message dialogs, department rules, referral measures, the printable downtime list),
 `npm run lint && npm run build`.
 
 Browser end-to-end checks (headless Chromium through `playwright-core`; install it once with
@@ -481,6 +669,7 @@ See [`backend/.env.example`](backend/.env.example). Key variables: `SMARTCT_DATA
 `SMARTCT_REDIS_URL`, `SMARTCT_JWT_SECRET`, `SMARTCT_DEMO_PASSWORD`, `SMARTCT_CORS_ORIGINS` (also the UI origins
 whose WebSocket may use the session cookie), `SMARTCT_SESSION_COOKIE_SECURE` (default: on in production, so serve
 the UI over HTTPS there),
+`SMARTCT_CLINICAL_MODE` (clinical build: no simulation controls, no published password, real-speed clock),
 `SMARTCT_SIM_SPEED`, `SMARTCT_SIM_AUTOSTART`, `SMARTCT_OPTIMIZER_TIME_LIMIT_S`, `SMARTCT_PLANNING_QUANTILE`,
 `SMARTCT_OPTIMIZER_DETERMINISTIC` (same input → same plan under any CPU load; on by default only in the test
 environment), `SMARTCT_DICOM_ENABLED` / `_PORT` / `_AE_TITLE` / `_ALLOWED_AETS` (the scanner gateway), `SMARTCT_SYNTHETIC_PROFILE` (`empirical`, the default, uses the public-data profiles;
@@ -560,9 +749,10 @@ environment), `SMARTCT_DICOM_ENABLED` / `_PORT` / `_AE_TITLE` / `_ALLOWED_AETS` 
   therefore needs HTTPS), so script injected into the page cannot read the token; changes also need the session's
   CSRF token, because other ports on the same host count as the same site. Injected script could still act
   within the open page, which the UI image's strict Content-Security-Policy (same-origin scripts and connections
-  only, no inline script, no framing) makes hard. Tokens are not revocable before they expire (8 h): signing out
-  deletes the cookie, but there is no server-side session list. Scripts and API clients still use bearer
-  tokens.
+  only, no inline script, no framing) makes hard. Signing out ends every session of that user on the server (a
+  per-user token version rather than a session list), so a copied cookie or token stops working; on a computer
+  signed in twice, both are signed out. Otherwise tokens expire after 8 h. Scripts and API clients still use
+  bearer tokens.
 - Accessibility: axe-core (WCAG 2.0–2.2 A/AA) passes on every view, and six colour tokens were darkened
   for 4.5:1 text contrast (`--color-subtle`, `--color-muted`, `--color-primary`, `--color-success`,
   `--color-warning`, `--color-teal` in `src/index.css`). Automated rules cover only part of WCAG; screen
