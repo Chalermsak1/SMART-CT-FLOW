@@ -132,6 +132,10 @@ class EmergencyCase(Base, TimestampMixin):
     approved_plan_id: Mapped[int | None] = mapped_column(ForeignKey("schedule_plans.id", use_alter=True))
     predicted_door_to_ct: Mapped[float | None] = mapped_column(Float)
     actual_door_to_ct: Mapped[float | None] = mapped_column(Float)
+    # When the current wait for approval began (first proposal, or first after a rejection) and how many times it
+    # has been escalated since; the wait ends on approval, rejection or stand-down (A-01).
+    awaiting_since: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    approval_escalations: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
 
     exam: Mapped[ExaminationOrder] = relationship()

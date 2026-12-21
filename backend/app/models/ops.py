@@ -250,6 +250,8 @@ class DepartmentSettings(Base):
     ct_within_target_min: Mapped[float] = mapped_column(Float, nullable=False, default=60.0)
     # Shared computers sign themselves out after this many minutes without activity.
     idle_signout_min: Mapped[int] = mapped_column(Integer, nullable=False, default=15, server_default="15")
+    # Minutes an emergency routing may wait for approval before the alert repeats (A-01).
+    approval_escalate_min: Mapped[int] = mapped_column(Integer, nullable=False, default=3, server_default="3")
     # What each pathway waits for before a contrast scan ({pathway: {"await_egfr", "hold_until"}}). None until the
     # department saves its own: the defaults are this prototype's assumptions, shown as such.
     readiness_rules: Mapped[dict | None] = mapped_column(JSON)

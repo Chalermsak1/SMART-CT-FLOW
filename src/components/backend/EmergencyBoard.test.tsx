@@ -110,4 +110,20 @@ describe('EmergencyBoard', () => {
     expect(container.querySelectorAll('button')).toHaveLength(0);
     expect(screen.getByText(/door-to-CT 18.2 min · on target/)).toBeTruthy();
   });
+
+  it('shows how long a routing has waited for approval and, past the department time, asks for a second approver', () => {
+    const waiting: EmergencySnapshot = { ...prealert, status: 'proposed', approved_plan_id: null, awaiting_since: 600, approval_escalate_min: 3 };
+    const { rerender } = renderWithBackend(<EmergencyBoard snap={snap([waiting])} t={601.5} />, { perms: ['emergency:create'] });
+    const timer = screen.getByText(/Waiting for approval/);
+    expect(timer.textContent).toBe('Waiting for approval 1:30 · the alert repeats at 3 min');
+    expect(screen.queryByText(/chief radiographer on duty/)).toBeNull();
+    rerender(<EmergencyBoard snap={snap([waiting])} t={603.5} />);
+    expect(screen.getByText(/Waiting for approval/).textContent).toBe('Waiting for approval 3:30 · over the department limit of 3 min');
+    expect(screen.getByText('Any radiologist or chief radiographer on duty can approve or reject it now.')).toBeTruthy();
+  });
+
+  it('shows no approval timer once the routing is decided', () => {
+    renderWithBackend(<EmergencyBoard snap={snap([{ ...prealert, awaiting_since: null, approval_escalate_min: 3 }])} t={610} />, { perms: ['emergency:create'] });
+    expect(screen.queryByText(/Waiting for approval/)).toBeNull();
+  });
 });

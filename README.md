@@ -124,6 +124,11 @@ back, and by how much? It shows its answer and its reasons, and then **it waits*
 radiographer reads the proposal and approves or rejects it. Once approved, the room is held for the arrival, the
 CT team is briefed, and the checklist is ticked off while the ambulance is still on the road.
 
+If nobody decides within the department's set time (3 minutes unless the department changes it), the alert
+repeats and asks any other radiologist or chief radiographer on duty to decide, and the board shows how long the
+routing has waited. The software still decides nothing itself. The department can also see, each day, how
+proposals were decided and how long emergencies waited for a decision.
+
 <p align="center">
   <img src="docs/images/emergency-story.svg" width="100%" alt="Animated cartoon of the emergency path in four steps over a timeline from 20 minutes before arrival to the ambulance arriving. 1, 20 minutes before arrival: an ambulance brings a stroke patient and pre-alerts the department. 2, seconds later: a robot helper suggests CT-2 because it is free sooner and no scan has to stop. 3, about a minute later: a radiologist presses Approve; nothing changes until a person approves. 4, when the ambulance arrives: a smiling CT scanner, CT-2, is held and ready while the scan in CT-1 continues.">
 </p>
@@ -511,7 +516,7 @@ deployment: in production and clinical mode the API refuses to start with the pu
 | AI Predictor → *Fit to your hospital* | opening hours and emergency targets (`GET`/`PUT /department/settings`, `department:settings`); each room's ED transport time, staff on site, injector priming, weight limit, ICU (`GET /machines`, `PUT /machines/{id}/settings`, `machines:write`); **Add a CT room** that works like its lane's reference room, and remove one that was never used (`POST /machines`, `DELETE /machines/{id}`, `department:settings`); **Tune predictions with your own room times**: a CSV of past room times without identifiers, checked on its later 30% (`POST /ai/calibration-import/preview`, `analytics:run`) and applied as the starting point of live recalibration (`/apply`, `DELETE /active`, `ai:train`) |
 | *Open case* (referral or emergency) → readiness card, timeline, audit | `GET /cases/{transfer\|emergency}/{id}` and `…/audit`; record what was reported with its source (`POST …/readiness/{key}/report`, `readiness:record`), check it against the original after arrival (`…/check`, `readiness:check`), acknowledge a risk or a difference and decide on imaging done elsewhere (`…/acknowledge`, `…/outside-imaging/decision`, `clinical:decide`, radiologist) |
 | Referral → *Send what we need* / *Paste reply* | `GET /transfers/{id}/message` (Thai text to copy into the hospitals' own channel; nothing is sent by the system), `POST …/message/sent`; `POST …/reply/preview` (fixed rules, saves nothing) and `POST …/reply` (only the ticked items, saved as reported by LINE) |
-| Live view → *Department rules* / *Referral measures* | per-pathway readiness rules, the IV request text and the idle sign-out time (`PUT /department/settings`, `department:settings`); `GET /analytics/referral-measures` (counts and minutes only, held back below five cases, `analytics:run`) |
+| Live view → *Department rules* / *Referral measures* / *Approval measures* | per-pathway readiness rules, the IV request text, the idle sign-out time and how long an emergency routing may wait for approval before its alert repeats (`PUT /department/settings`, `department:settings`); `GET /analytics/referral-measures` (counts and minutes only, held back below five cases, `analytics:run`); `GET /analytics/approval-measures` (each proposal's outcome by kind and role, emergency waits, alerts repeated, rooms forced away from the software's pick, approvals within 10 seconds; counts and minutes only, `analytics:run`) |
 | AI Predictor → *Live operations models* | `POST /ai/predict/duration`, `GET /ai/forecast/emergencies`, `GET /analytics/process-mining`, `GET /ai/accuracy` (live P80/P90 coverage against the 80/90% targets and how the active model is calibrated) |
 
 Buttons a role may not use are disabled with an explanation; the server enforces the same RBAC
@@ -571,7 +576,7 @@ Buttons a role may not use are disabled with an explanation; the server enforces
   See [`docs/BENEFIT.md`](docs/BENEFIT.md).
 - **Shadow Mode.** Runs the optimiser or a full-day replay beside operations on a read-only session guard
   (any write raises); compares outcomes; never commits a schedule.
-- **Platform.** 116 REST operations under `/api/v1`, 9 FHIR R4 operations and `/health`; WebSocket
+- **Platform.** 117 REST operations under `/api/v1`, 9 FHIR R4 operations and `/health`; WebSocket
   `/ws/operations` (JWT in the first message — never in the URL, topics, ping/pong), JWT + 7-role RBAC, audit trail (incl. denied attempts),
   idempotency keys, login rate limiting, request IDs, security headers, Alembic migrations
   (PostgreSQL; SQLite fallback), Redis pub/sub fan-out when configured (with per-process client presence,

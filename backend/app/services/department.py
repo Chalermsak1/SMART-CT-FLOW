@@ -19,6 +19,7 @@ DEFAULTS = {"opening_min": float(C.OPERATING_START_MIN), "closing_min": float(C.
             "door_to_ct_target_min": 25.0, "ct_within_target_min": 60.0}
 EDITABLE = tuple(DEFAULTS)
 IDLE_DEFAULT = 15
+ESCALATE_DEFAULT = 3  # minutes an emergency routing may wait for approval before the alert repeats
 
 # What each pathway waits for before a contrast scan. The defaults reproduce the prototype's behaviour before rules
 # existed (stroke and trauma do not wait for a kidney result); they are assumptions until the department confirms them.
@@ -46,7 +47,12 @@ def pathway_of_transfer(urgency: str) -> str:
 def get(db: Session) -> DepartmentSettings:
     """The settings row; an unsaved default when the department has not changed anything yet (reads never write)."""
     row = db.get(DepartmentSettings, 1)
-    return row if row is not None else DepartmentSettings(id=1, row_version=0, idle_signout_min=IDLE_DEFAULT, **DEFAULTS)
+    return row if row is not None else DepartmentSettings(id=1, row_version=0, idle_signout_min=IDLE_DEFAULT,
+                                                          approval_escalate_min=ESCALATE_DEFAULT, **DEFAULTS)
+
+
+def escalate_min(row: DepartmentSettings) -> int:
+    return row.approval_escalate_min or ESCALATE_DEFAULT
 
 
 def as_dict(row: DepartmentSettings) -> dict:
@@ -54,7 +60,7 @@ def as_dict(row: DepartmentSettings) -> dict:
         "opening_min": row.opening_min, "closing_min": row.closing_min,
         "opening": clock(row.opening_min), "closing": clock(row.closing_min),
         "door_to_ct_target_min": row.door_to_ct_target_min, "ct_within_target_min": row.ct_within_target_min,
-        "idle_signout_min": row.idle_signout_min or IDLE_DEFAULT,
+        "idle_signout_min": row.idle_signout_min or IDLE_DEFAULT, "approval_escalate_min": escalate_min(row),
         "readiness_rules": rules(row), "readiness_rule_defaults": DEFAULT_RULES,
         "readiness_rules_confirmed": row.readiness_rules is not None, "iv_request_text": row.iv_request_text,
         "row_version": row.row_version, "defaults": DEFAULTS,
@@ -64,7 +70,7 @@ def as_dict(row: DepartmentSettings) -> dict:
 def update(db: Session, *, user: User, expected_version: int | None, changes: dict) -> DepartmentSettings:
     row = db.get(DepartmentSettings, 1)
     if row is None:
-        row = DepartmentSettings(id=1, idle_signout_min=IDLE_DEFAULT, **DEFAULTS)
+        row = DepartmentSettings(id=1, idle_signout_min=IDLE_DEFAULT, approval_escalate_min=ESCALATE_DEFAULT, **DEFAULTS)
         db.add(row)
         db.flush()
         current = 0
@@ -74,6 +80,7 @@ def update(db: Session, *, user: User, expected_version: int | None, changes: di
         raise StaleSchedule(f"settings changed meanwhile (version {current}); reload and apply again",
                             details={"row_version": current})
     idle = changes.pop("idle_signout_min", None)
+    escalate = changes.pop("approval_escalate_min", None)
     new_rules = changes.pop("readiness_rules", None)
     iv_text = changes.pop("iv_request_text", None)
     merged = {k: getattr(row, k) for k in EDITABLE} | {k: float(v) for k, v in changes.items() if v is not None}
@@ -84,6 +91,7 @@ def update(db: Session, *, user: User, expected_version: int | None, changes: di
     if not 5 <= merged["door_to_ct_target_min"] <= merged["ct_within_target_min"] <= 240:
         raise ValidationFailed("targets must satisfy 5 ≤ door-to-CT target ≤ CT-within target ≤ 240 minutes")
     before = {k: getattr(row, k) for k in EDITABLE} | {"idle_signout_min": row.idle_signout_min or IDLE_DEFAULT,
+                                                       "approval_escalate_min": escalate_min(row),
                                                        "readiness_rules": rules(row), "iv_request_text": row.iv_request_text}
     for k, v in merged.items():
         setattr(row, k, v)
@@ -91,6 +99,10 @@ def update(db: Session, *, user: User, expected_version: int | None, changes: di
         if not 5 <= int(idle) <= 120:
             raise ValidationFailed("idle sign-out must be between 5 and 120 minutes")
         row.idle_signout_min = int(idle)
+    if escalate is not None:
+        if not 1 <= int(escalate) <= 30:
+            raise ValidationFailed("the approval escalation time must be between 1 and 30 minutes")
+        row.approval_escalate_min = int(escalate)
     if new_rules is not None:
         current_rules = rules(row)
         for p, r in new_rules.items():
@@ -105,7 +117,8 @@ def update(db: Session, *, user: User, expected_version: int | None, changes: di
         if len(iv_text) > 120:
             raise ValidationFailed("the IV request is limited to 120 characters")
         row.iv_request_text = iv_text or None
-    merged = merged | {"idle_signout_min": row.idle_signout_min or IDLE_DEFAULT, "readiness_rules": rules(row),
+    merged = merged | {"idle_signout_min": row.idle_signout_min or IDLE_DEFAULT, "approval_escalate_min": escalate_min(row),
+                       "readiness_rules": rules(row),
                        "iv_request_text": row.iv_request_text}
     row.updated_by = user.id
     db.flush()

@@ -75,7 +75,8 @@ def _content_hash(rows: list[tuple]) -> str:
 
 
 def create_plan(db: Session, *, state: OpsState, sol: Solution, kind: str, reason: str, user: User | None,
-                emergency_case_id: int | None = None, rollback_of: int | None = None) -> SchedulePlan:
+                emergency_case_id: int | None = None, rollback_of: int | None = None,
+                override: dict | None = None) -> SchedulePlan:
     now = state.now
     head = get_head(db, now.day)
     version = head.next_version
@@ -142,7 +143,8 @@ def create_plan(db: Session, *, state: OpsState, sol: Solution, kind: str, reaso
         rollback_of_plan_id=rollback_of, kind=kind, status="proposed", reason=reason[:300],
         emergency_case_id=emergency_case_id, created_by=user.id if user else None, sim_at=now.utc,
         solver={"status": sol.status, "solve_ms": sol.solve_ms, "window": sol.window_size, "notes": sol.notes[:10],
-                "objective": sol.objective, "quantile": get_settings().planning_quantile},
+                "objective": sol.objective, "quantile": get_settings().planning_quantile}
+               | ({"override": override} if override else {}),  # staff forced a room other than the software pick
         metrics=metrics, changes=changes,
         content_hash=_content_hash([(r["exam_id"], r["machine_id"], r["sequence"], round(r["start"], 1)) for r in rows]),
     )
@@ -265,7 +267,7 @@ def approve(db: Session, *, plan_id: int, user: User, expected_version: int | No
     db.flush()  # raises StaleDataError if another approval committed first (row_version on the head)
     db.add(ScheduleApproval(plan_id=plan.id, decision=decision, decided_by=user.id, decided_role=user.role,
                             sim_at=now.utc, expected_version=expected_version, comment=comment,
-                            idempotency_key=idem_key))
+                            idempotency_key=idem_key, waited_min=_waited(db, plan, now)))
     # Notify patients whose appointment moved (before the queue is rewritten).
     old_queue = {q.exam_id: q for q in db.scalars(select(QueueEntry)).all()}
     apply_plan_to_queue(db, plan)
@@ -291,7 +293,7 @@ def approve(db: Session, *, plan_id: int, user: User, expected_version: int | No
     if plan.emergency_case_id:
         case = db.get(EmergencyCase, plan.emergency_case_id)
         if case is not None:
-            case.status, case.approved_plan_id = "approved", plan.id
+            case.status, case.approved_plan_id, case.awaiting_since = "approved", plan.id, None
             ex = db.get(ExaminationOrder, case.exam_id)
             a = next((x for x in plan.assignments if x.exam_id == case.exam_id), None)
             if ex is not None and a is not None and ex.status == "pending_approval":
@@ -389,6 +391,14 @@ def _repropose_expired_emergencies(db: Session, case_ids: list[int], approved: S
     db.flush()
 
 
+def _waited(db: Session, plan: SchedulePlan, now: SimNow) -> float | None:
+    """How long the emergency routing this plan proposes has waited for a decision (department minutes), or None."""
+    case = db.get(EmergencyCase, plan.emergency_case_id) if plan.emergency_case_id else None
+    if case is None or case.status != "proposed" or case.awaiting_since is None:
+        return None
+    return round(now.minute - now.minutes(case.awaiting_since), 2)
+
+
 def reject(db: Session, *, plan_id: int, user: User, reason: str, now: SimNow, idem_key: str | None = None) -> SchedulePlan:
     plan = db.get(SchedulePlan, plan_id)
     if plan is None:
@@ -397,11 +407,11 @@ def reject(db: Session, *, plan_id: int, user: User, reason: str, now: SimNow, i
         raise Conflict(f"schedule v{plan.version} is already {plan.status}")
     plan.status, plan.decided_at = "rejected", utcnow()
     db.add(ScheduleApproval(plan_id=plan.id, decision="rejected", decided_by=user.id, decided_role=user.role,
-                            sim_at=now.utc, comment=reason, idempotency_key=idem_key))
+                            sim_at=now.utc, comment=reason, idempotency_key=idem_key, waited_min=_waited(db, plan, now)))
     if plan.emergency_case_id:
         case = db.get(EmergencyCase, plan.emergency_case_id)
         if case is not None and case.status == "proposed":
-            case.status = "rejected"
+            case.status, case.awaiting_since = "rejected", None
             notify(db, kind="emergency.routing_rejected", audience="er", severity="critical",
                    title=f"{case.code}: routing proposal rejected",
                    body=f"{user.full_name} rejected v{plan.version}: {reason}. A new routing decision is required.",

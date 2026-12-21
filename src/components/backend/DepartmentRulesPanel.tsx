@@ -27,11 +27,12 @@ function RulesForm() {
   const be = useBackend();
   const toast = useToast();
   const { t } = useT();
-  const ids = { iv: useId(), idle: useId() };
+  const ids = { iv: useId(), idle: useId(), escalate: useId() };
   const [row, setRow] = useState<DepartmentSettings | null>(null);
   const [rules, setRules] = useState<Record<Pathway, ReadinessRule> | null>(null);
   const [iv, setIv] = useState('');
   const [idle, setIdle] = useState('15');
+  const [escalate, setEscalate] = useState('3');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -40,6 +41,7 @@ function RulesForm() {
     setRules(s.readiness_rules ?? null);
     setIv(s.iv_request_text ?? '');
     setIdle(String(s.idle_signout_min ?? 15));
+    setEscalate(String(s.approval_escalate_min ?? 3));
   };
   useEffect(() => {
     let cancelled = false;
@@ -53,6 +55,8 @@ function RulesForm() {
     if (!row || !rules) return;
     const minutes = Number(idle);
     if (!Number.isInteger(minutes) || minutes < 5 || minutes > 120) return setErr(t('rules.idleRange'));
+    const escalateMin = Number(escalate);
+    if (!Number.isInteger(escalateMin) || escalateMin < 1 || escalateMin > 30) return setErr(t('rules.escalateRange'));
     const changed = Object.fromEntries(PATHWAYS.filter((p) => !row.readiness_rules || !same(rules[p], row.readiness_rules[p])).map((p) => [p, rules[p]]));
     const body: Parameters<typeof api.updateDepartmentSettings>[0] = { expected_version: row.row_version };
     if (Object.keys(changed).length) body.readiness_rules = changed;
@@ -60,6 +64,7 @@ function RulesForm() {
     else if (!row.readiness_rules_confirmed) body.readiness_rules = rules;
     if (iv.trim() !== (row.iv_request_text ?? '')) body.iv_request_text = iv.trim();
     if (minutes !== (row.idle_signout_min ?? 15)) body.idle_signout_min = minutes;
+    if (escalateMin !== (row.approval_escalate_min ?? 3)) body.approval_escalate_min = escalateMin;
     setBusy(true);
     setErr(null);
     try {
@@ -136,6 +141,12 @@ function RulesForm() {
           </label>
           <input id={ids.idle} type="number" min={5} max={120} className={field} value={idle} disabled={busy || !row} onChange={(e) => setIdle(e.target.value)} />
         </div>
+      </div>
+      <div className="mt-3 max-w-md">
+        <label htmlFor={ids.escalate} className="text-[11.5px] font-medium text-ink">
+          {t('rules.escalate')}
+        </label>
+        <input id={ids.escalate} type="number" min={1} max={30} className={field} value={escalate} disabled={busy || !row} onChange={(e) => setEscalate(e.target.value)} />
       </div>
       <p className="mt-3 text-[11.5px] text-muted">{t('rules.newOnly')}</p>
       <p className="mt-1 text-[11.5px] text-muted">{t('rules.noJudgement')}</p>

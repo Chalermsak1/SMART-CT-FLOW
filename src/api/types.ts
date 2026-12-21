@@ -247,6 +247,10 @@ export interface EmergencySnapshot {
   readiness?: ReadinessItem[];
   ed_readiness_min?: number;
   stand_down_reason?: string | null;
+  /** Department minute the current wait for approval began; null once the routing is decided. */
+  awaiting_since?: number | null;
+  /** The department's time: the alert repeats each time the routing has waited this many minutes. */
+  approval_escalate_min?: number | null;
   at_risk?: boolean;
   contrast?: boolean | null;
   door: number;
@@ -348,6 +352,8 @@ export interface DepartmentSettings {
   defaults: { opening_min: number; closing_min: number; door_to_ct_target_min: number; ct_within_target_min: number };
   /** Shared computers sign themselves out after this many idle minutes (5–120). */
   idle_signout_min?: number;
+  /** An emergency routing waiting this many minutes for approval repeats its alert (1–30). */
+  approval_escalate_min?: number;
   /** What each pathway waits for before contrast; set by the radiologist (department rules page). */
   readiness_rules?: Record<Pathway, ReadinessRule>;
   readiness_rule_defaults?: Record<Pathway, ReadinessRule>;
@@ -891,6 +897,23 @@ export interface AccuracyReport {
 
 /** n cases, and their median and 90th percentile in minutes (null when n = 0). */
 export interface MeasureStat { n: number; median_min: number | null; p90_min: number | null }
+
+export type ProposalOutcomes = { proposed: number; approved: number; rejected: number; rolled_back: number; expired: number; waiting: number; decision: MeasureStat };
+export type RoleDecisions = { approved: number; rejected: number; rolled_back: number };
+
+/** `GET /analytics/approval-measures`: today's proposals, what was decided and how long emergencies waited. No patient data. */
+export interface ApprovalMeasures {
+  service_day: string;
+  by_kind: Record<string, ProposalOutcomes>;
+  emergency_wait: MeasureStat & { max_min: number | null; over_limit: number; limit_min: number };
+  waiting_now: { n: number; longest_min: number | null };
+  escalations: number;
+  /** Emergency routings where staff forced a room other than the software's pick. */
+  overrides: { proposed: number; approved: number };
+  decisions_by_role: Record<string, RoleDecisions>;
+  /** Approvals within `within_seconds` of the proposal (wall clock): a prompt to look, not proof of an unchecked approval. */
+  quick_approvals: { approved: number; quick: number; within_seconds: number };
+}
 
 /** `GET /analytics/referral-measures`: today's referral and pre-alert measures, from happened-at times. No patient data. */
 export interface ReferralMeasures {

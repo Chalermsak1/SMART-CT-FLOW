@@ -112,6 +112,8 @@ class ScheduleApproval(Base):
     expected_version: Mapped[int | None] = mapped_column(Integer)
     comment: Mapped[str | None] = mapped_column(String(300))
     idempotency_key: Mapped[str | None] = mapped_column(String(80))
+    # For an emergency routing: department minutes from the start of its wait for approval to this decision (A-06).
+    waited_min: Mapped[float | None] = mapped_column(Float)
 
     plan: Mapped[SchedulePlan] = relationship(back_populates="approvals")
 

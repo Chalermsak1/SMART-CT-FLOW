@@ -1,4 +1,4 @@
-import { Ambulance, CircleCheck, CircleDashed, CircleMinus, DoorOpen, FileText, Hospital, Loader, Siren, Target } from 'lucide-react';
+import { Ambulance, CircleCheck, CircleDashed, CircleMinus, DoorOpen, FileText, Hospital, Loader, Siren, Target, Timer } from 'lucide-react';
 import { useState } from 'react';
 import { ApiError, api } from '../../api/client';
 import type { EmergencySnapshot, EmergencyTargets, ReadinessItem, ReadinessState, Snapshot } from '../../api/types';
@@ -137,6 +137,30 @@ function SourceBadge({ e }: { e: EmergencySnapshot }) {
 
 type Pending = { kind: 'waive'; item: ReadinessItem } | { kind: 'stand_down' } | null;
 
+/** m:ss of a wait given in minutes. */
+const mss = (min: number) => {
+  const s = Math.max(0, Math.floor(min * 60 + 1e-6));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+};
+
+/** A-01: how long the routing has waited for approval; past the department's time, any other approver is asked. */
+function ApprovalWait({ since, t, limit }: { since: number; t: number; limit: number }) {
+  const { t: T } = useT();
+  const waited = Math.max(0, t - since);
+  const over = waited >= limit;
+  return (
+    <div className={cn('mt-1.5 rounded-lg border px-2 py-1 text-[12px]', over ? 'border-red-200 bg-red-50 text-red-800' : 'border-transparent bg-canvas text-ink-2')}>
+      <div className="flex items-center gap-1.5">
+        <Timer className="h-3.5 w-3.5 shrink-0" aria-hidden />
+        <span className="num">
+          {T('eb.waiting', { time: mss(waited) })} · {over ? T('eb.waitOver', { min: limit }) : T('eb.waitRepeats', { min: limit })}
+        </span>
+      </div>
+      {over && <p className="mt-0.5 font-semibold">{T('eb.secondApprover')}</p>}
+    </div>
+  );
+}
+
 function EmergencyRow({ e, t, target }: { e: EmergencySnapshot; t: number; target: number }) {
   const be = useBackend();
   const caseApi = useCase();
@@ -215,6 +239,7 @@ function EmergencyRow({ e, t, target }: { e: EmergencySnapshot; t: number; targe
           </>
         )}
       </div>
+      {e.status === 'proposed' && e.awaiting_since != null && <ApprovalWait since={e.awaiting_since} t={t} limit={e.approval_escalate_min ?? 3} />}
       {active && e.readiness && e.contrast !== false && <ReadinessList items={e.readiness} className="mt-2" onAction={onAction} canReport={canReport} canWaive={canWaive} busy={busy} />}
       {caseApi && be.can('clinical:read') && (
         <div className="mt-2">

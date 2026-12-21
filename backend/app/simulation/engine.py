@@ -107,6 +107,9 @@ class Engine:
         project_queue(db, now)
         if notify_live:
             self._live_notifications(db, now)
+            from app.services.emergency import escalate_overdue_approvals
+
+            escalate_overdue_approvals(db, now)
 
     def _maybe_recalibrate(self, db: Session, every: int = 8) -> None:
         """Continuous learning: refit baseline calibration from completed sessions every N completions."""

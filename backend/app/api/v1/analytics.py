@@ -38,6 +38,14 @@ def referral_measures(db: Session = Depends(get_db), user: User = Depends(requir
     return measures(db, sim_now(db))
 
 
+@router.get("/approval-measures", summary="Today's proposals, their outcomes and how long emergency routings waited for a decision (counts and minutes only)")
+def approval_measures(db: Session = Depends(get_db), user: User = Depends(require(Perm.RUN_ANALYTICS))) -> dict:
+    require_department_staff(user)
+    from app.services.approval_measures import approval_measures as measures
+
+    return measures(db, sim_now(db))
+
+
 @router.get("/process-mining", summary="Stage durations vs targets and bottleneck detection from event timestamps")
 def process_mining(window_min: float | None = Query(None, gt=0, le=24 * 60), category: str | None = None,
                    db: Session = Depends(get_db), user: User = Depends(require(Perm.READ_OPERATIONS))) -> dict:

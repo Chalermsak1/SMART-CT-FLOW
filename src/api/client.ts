@@ -2,6 +2,7 @@
 // override with VITE_API_BASE (e.g. http://localhost:8000) when serving the UI elsewhere.
 import type {
   AccuracyReport,
+  ApprovalMeasures,
   CaseAuditItem,
   CaseView,
   Channel,
@@ -199,6 +200,7 @@ export const api = {
   saveReply: (id: number, text: string, confirm: FactKey[], departed_confirmed: boolean) =>
     request<{ saved: FactKey[]; departed: string | null }>(v1(`/transfers/${id}/reply`), { method: 'POST', body: { text, confirm, departed_confirmed } }),
   referralMeasures: () => request<ReferralMeasures>(v1('/analytics/referral-measures')),
+  approvalMeasures: () => request<ApprovalMeasures>(v1('/analytics/approval-measures')),
   machines: () => request<MachineInfo[]>(v1('/machines')),
   addRoom: (body: NewRoom) => request<MachineInfo>(v1('/machines'), { method: 'POST', body }),
   removeRoom: (id: string) => request<null>(v1(`/machines/${encodeURIComponent(id)}`), { method: 'DELETE' }),
@@ -210,7 +212,7 @@ export const api = {
   removeCalibrationImport: () => request<{ removed: boolean }>(v1('/ai/calibration-import/active'), { method: 'DELETE' }),
   updateMachineSettings: (id: string, body: MachineSettings & { expected_row_version: number }) =>
     request<MachineInfo>(v1(`/machines/${id}/settings`), { method: 'PUT', body }),
-  updateDepartmentSettings: (body: Partial<Pick<DepartmentSettings, 'opening_min' | 'closing_min' | 'door_to_ct_target_min' | 'ct_within_target_min' | 'idle_signout_min' | 'iv_request_text'>> & { readiness_rules?: Partial<Record<Pathway, ReadinessRule>>; expected_version?: number }) =>
+  updateDepartmentSettings: (body: Partial<Pick<DepartmentSettings, 'opening_min' | 'closing_min' | 'door_to_ct_target_min' | 'ct_within_target_min' | 'idle_signout_min' | 'approval_escalate_min' | 'iv_request_text'>> & { readiness_rules?: Partial<Record<Pathway, ReadinessRule>>; expected_version?: number }) =>
     request<DepartmentSettings>(v1('/department/settings'), { method: 'PUT', body }),
   approveEmergency: (id: number, expected_active_version: number, key: string, comment?: string) =>
     request<EmergencyCaseResponse>(v1(`/emergencies/${id}/approve`), { method: 'POST', body: { expected_active_version, comment }, idempotencyKey: key }),

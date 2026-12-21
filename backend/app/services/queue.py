@@ -247,13 +247,14 @@ def snapshot(db: Session, now: SimNow, *, events_limit: int = 40, project: bool 
     from app.services import department as D
     from app.services.emergency import emergency_brief
 
-    target = D.get(db).door_to_ct_target_min
+    dept = D.get(db)
+    target, escalate = dept.door_to_ct_target_min, D.escalate_min(dept)
     ems = []
     for c in db.scalars(select(EmergencyCase).order_by(EmergencyCase.door_at)).all():
         e = by_id.get(c.exam_id)
         if e is None:
             continue
-        ems.append(emergency_brief(c, e, now, target))
+        ems.append(emergency_brief(c, e, now, target, escalate))
     pending = db.scalars(select(SchedulePlan).where(SchedulePlan.service_day == now.day,
                                                     SchedulePlan.status == "proposed").order_by(SchedulePlan.id)).all()
     events = db.scalars(select(OperationalEvent).where(OperationalEvent.service_day == now.day)

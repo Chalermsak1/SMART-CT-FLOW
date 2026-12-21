@@ -82,7 +82,8 @@ def readiness(case: EmergencyCase, ex: ExaminationOrder) -> list[dict]:
     return items
 
 
-def emergency_brief(case: EmergencyCase, ex: ExaminationOrder, now: SimNow, target_min: float | None = None) -> dict:
+def emergency_brief(case: EmergencyCase, ex: ExaminationOrder, now: SimNow, target_min: float | None = None,
+                    escalate_min: int | None = None) -> dict:
     """What the live screens show for an emergency (no routing analysis)."""
     m = now.minutes
     arrived = ex.arrived_at is not None
@@ -100,6 +101,8 @@ def emergency_brief(case: EmergencyCase, ex: ExaminationOrder, now: SimNow, targ
         "eta_in_min": round(max(0.0, door - now.minute), 1) if not arrived else None,
         "readiness": readiness(case, ex), "ed_readiness_min": round(ed_readiness_min(ex, now), 1),
         "stand_down_reason": case.stand_down_reason,
+        "awaiting_since": m(case.awaiting_since) if case.status == "proposed" else None,
+        "approval_escalate_min": escalate_min,
         "at_risk": bool(pending and target_min is not None and case.predicted_door_to_ct is not None
                         and case.predicted_door_to_ct > target_min),
     }
@@ -301,7 +304,7 @@ def stand_down(db: Session, case: EmergencyCase, *, reason: str, now: SimNow, us
     ex = case.exam
     if ex.room_in_at is not None:
         raise Conflict(f"{case.code} is already in the CT room")
-    case.status, case.stand_down_reason = "cancelled", reason.strip()[:200]
+    case.status, case.stand_down_reason, case.awaiting_since = "cancelled", reason.strip()[:200], None
     ex.status, ex.cancelled_at = "cancelled", now.utc
     q = db.scalars(select(QueueEntry).where(QueueEntry.exam_id == ex.id)).first()
     if q is not None:
@@ -365,7 +368,11 @@ def preview(db: Session, *, case: EmergencyCase, user: User | None, now: SimNow,
     sol = run_optimizer(state, analysis=analysis, emergency_exam_id=case.exam_id)
     placement = sol.by_exam()[case.exam_id]
     label = C.EMERGENCY_PROFILES[case.emergency_type]["label"]
-    plan = create_plan(db, state=state, sol=sol, kind="emergency", user=user, emergency_case_id=case.id,
+    # A-06: the software's own pick is kept across forced re-previews; forcing a different room is an override.
+    software_pick = (case.analysis or {}).get("software_pick") if force_machine else placement.machine_id
+    override = ({"forced_machine": force_machine, "software_pick": software_pick}
+                if force_machine and software_pick and force_machine != software_pick else None)
+    plan = create_plan(db, state=state, sol=sol, kind="emergency", user=user, emergency_case_id=case.id, override=override,
                        reason=f"{case.code} {label}: route to {placement.machine_id}"
                               + (" (manual override)" if force_machine else ""))
     a = analysis.as_dict()
@@ -382,6 +389,9 @@ def preview(db: Session, *, case: EmergencyCase, user: User | None, now: SimNow,
     a["optimizer_scan_start"] = round(placement.scan_start, 2)
     a["agrees_with_analysis"] = placement.machine_id == analysis.recommended_machine
     a["forced_machine"] = force_machine
+    a["software_pick"] = software_pick
+    if case.status != "proposed" or case.awaiting_since is None:  # a re-preview keeps the wait running (A-01)
+        case.awaiting_since, case.approval_escalations = now.utc, 0
     case.status, case.proposed_plan_id, case.case_type = "proposed", plan.id, analysis.case_type
     case.recommended_machine_id = placement.machine_id
     case.predicted_door_to_ct = round(placement.scan_start - door, 2)
@@ -401,3 +411,35 @@ def preview(db: Session, *, case: EmergencyCase, user: User | None, now: SimNow,
               payload={"plan_id": plan.id})
     emit(db, {"type": "emergency.proposed", "data": emergency_dict(case, now)})
     return plan
+
+
+def escalate_overdue_approvals(db: Session, now: SimNow) -> int:
+    """A-01: repeat the alert for an emergency routing that has waited longer than the department allows, once at each
+    whole multiple of that time, and ask any other authorised person to decide. It never approves, rejects or changes
+    the proposal: a person still has to. Returns the number of alerts sent."""
+    every = D.escalate_min(D.get(db))
+    sent = 0
+    for case in db.scalars(select(EmergencyCase).where(EmergencyCase.status == "proposed",
+                                                       EmergencyCase.awaiting_since.is_not(None))
+                           .order_by(EmergencyCase.id)).all():
+        waited = now.minute - now.minutes(case.awaiting_since)
+        level = int((waited + 1e-6) // every)
+        if level <= (case.approval_escalations or 0):
+            continue
+        case.approval_escalations = level
+        label = C.EMERGENCY_PROFILES[case.emergency_type]["label"]
+        room = case.recommended_machine_id or "a room"
+        notify(db, kind="emergency.approval_overdue", audience="staff", severity="critical",
+               title=f"{case.code} {label}: routing to {room} still waiting for approval ({waited:.0f} min)",
+               body=(f"Waiting {waited:.0f} min; the department repeats this alert every {every} min. If the first "
+                     "approver is busy, any radiologist or chief radiographer on duty can approve or reject it now on "
+                     "the emergency board. Nothing changes until someone does."),
+               dedup_key=f"em-overdue:{case.id}:{case.awaiting_since.isoformat()}:{level}", sim_at=now.utc,
+               exam_id=case.exam_id, payload={"case_id": case.id, "plan_id": case.proposed_plan_id,
+                                              "waited_min": round(waited, 1), "level": level})
+        log_event(db, day=now.day, sim_at=now.utc, kind="emergency.approval_overdue", category="emergency",
+                  machine_id=case.recommended_machine_id, exam_id=case.exam_id,
+                  message=f"{case.code}: routing waiting {waited:.0f} min for approval; alert repeated (level {level})",
+                  payload={"case_id": case.id, "level": level})
+        sent += 1
+    return sent

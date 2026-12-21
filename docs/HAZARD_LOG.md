@@ -42,9 +42,9 @@ accepted only with a clinical safety officer's agreement; 4 must be reduced; 5 u
 
 | ID | Hazard | Severity | Initial | Residual | Status |
 |---|---|---|---|---|---|
-| H-01 | Emergency CT delayed while its routing waits for approval | Major | 3 | **3** | Open: A-01, A-06, A-09 |
+| H-01 | Emergency CT delayed while its routing waits for approval | Major | 3 | **3** | Open: A-09 |
 | H-02 | Emergency routed to a room where it reaches CT later than it could | Considerable | 3 | 2 | Needs local validation |
-| H-03 | An active scan interrupted, or a patient moved mid-procedure, by a re-plan | Considerable | 3 | 2 | Controlled; A-10 |
+| H-03 | An active scan interrupted, or a patient moved mid-procedure, by a re-plan | Considerable | 3 | 2 | Controlled |
 | H-04 | Emergency approved onto a room that went down after the proposal | Major | 3 | 2 | Controlled |
 | H-05 | A plan approved against an out-of-date schedule | Considerable | 3 | 2 | Controlled |
 | H-06 | A booked patient forgotten, moved without notice, or pushed back again and again | Considerable | 3 | 2 | Controlled; A-11 |
@@ -54,12 +54,12 @@ accepted only with a clinical safety officer's agreement; 4 must be reduced; 5 u
 | H-10 | A pre-alert holds a room for a patient who does not come, or misreports door-to-CT | Significant | 2 | 2 | Controlled |
 | H-11 | The wrong patient scanned from the worklist | Major | 3 | 2 | Open: A-08 |
 | H-12 | A room shown busy or free when it is not | Significant | 2 | 2 | Controlled |
-| H-13 | A critical notification is not seen | Major | 3 | **3** | Open: A-01, A-09 |
+| H-13 | A critical notification is not seen | Major | 3 | **3** | Open: A-09 |
 | H-14 | A change approved by someone who should not approve it | Major | 3 | **3** | Open: A-03, A-04 |
 | H-15 | Shadow Mode output applied, or taken for the live plan | Considerable | 2 | 2 | Controlled |
 | H-16 | Simulated or offline-demo data taken for the real department | Major | 3 | **3** | Open: A-05 |
 | H-17 | The software is unavailable | Considerable | 3 | 2 | Deployer: A-09 |
-| H-18 | Proposals accepted without being checked (automation bias) | Major | 3 | **3** | Open: A-04, A-06 |
+| H-18 | Proposals accepted without being checked (automation bias) | Major | 3 | **3** | Open: A-04 |
 | H-19 | Reported information mistaken for checked information | Major | 3 | **3** | Open: A-12 |
 | H-20 | A referral reply read wrongly or saved to the wrong patient | Major | 3 | 2 | Controlled; A-12 |
 
@@ -80,10 +80,25 @@ accepts them.
     (`test_prealert.py::test_readiness_work_runs_while_the_routing_awaits_approval`).
   - The software does not stand between the patient and the scanner. In a scanner-driven room an unplanned scan
     is followed, not blocked (`test_dicom_workflow.py::test_unscheduled_procedure_keeps_the_room_busy`).
+  - A routing that waits longer than the department's time (default 3 minutes, set from 1 to 30 on the
+    department rules page, audited) repeats its critical alert at each multiple of that time and asks any other
+    radiologist or chief radiographer on duty to decide. Escalating never approves, rejects or changes the
+    proposal; a re-preview does not restart the wait, a rejection does
+    (`test_approval_escalation.py::test_an_unapproved_routing_escalates_at_the_set_time_and_each_multiple_without_deciding_it`,
+    `test_approval_escalation.py::test_escalation_stops_once_the_routing_is_approved`,
+    `test_approval_escalation.py::test_the_wait_restarts_after_a_rejection_but_not_after_a_re_preview`,
+    `test_approval_escalation.py::test_the_department_sets_the_escalation_time_within_limits_and_it_is_audited`).
+    Restarting the wait on every re-preview, or repeating the alert within one level, made these tests fail
+    (mutation check, 21 Dec 2026).
+  - The emergency board shows how long the routing has waited, in red with the second-approver line once past
+    the department's time (`test_approval_escalation.py::test_the_board_shows_when_the_wait_started`,
+    `src/components/backend/EmergencyBoard.test.tsx`).
 - **Hospital controls.** The fast-track by phone stays the default; staff never wait for the software to take a
-  patient to CT.
-- **Gaps.** No escalation: the notification is sent once, with no timer, repeat or second approver (A-01). Time
-  to approval is not measured (A-06).
+  patient to CT. The department decides who is on duty to approve, and sets its escalation time.
+  - How long each emergency routing waited for its decision is recorded and reported, with the number past the
+    department's time and the alerts repeated
+    (`test_approval_measures.py::test_the_report_counts_each_outcome_the_emergency_waits_and_who_decided`).
+- **Gaps.** The repeated alert reaches only open browsers (A-09).
 - **Risk.** Major; medium → low. Residual **3**.
 
 ### H-02 Emergency routed to a room where it reaches CT later than it could
@@ -123,7 +138,10 @@ accepts them.
     (`test_active_scan_protection.py::test_a_proposal_never_shows_the_next_patient_starting_inside_an_active_exam`).
   - A scanner's own report protects the scan it describes
     (`test_dicom_workflow.py::test_scanner_reports_drive_the_room_and_the_active_scan_is_protected`).
-  - Approval is refused if a patient started on another room after the preview. **No dedicated test** (A-10).
+  - Approval is refused if a patient started on another room after the preview: here the CT-2 scanner starts a
+    patient the proposal put in CT-1, and nothing is committed
+    (`test_dicom_workflow.py::test_an_approval_is_refused_when_a_patient_started_in_another_room_after_the_preview`).
+    Disabling the check made the test fail: the stale proposal was approved (mutation check, 21 Dec 2026).
 - **Risk.** Considerable; medium → very low. Residual 2.
 
 ### H-04 Emergency approved onto a room that went down after the proposal
@@ -299,7 +317,8 @@ accepts them.
     (`test_ws_hub.py::test_redis_publish_failure_falls_back_to_local_delivery`; runs only with a disposable
     Redis, `SMARTCT_TEST_REDIS_URL`, and is skipped in the default run).
   - The header shows whether the server is connected (no dedicated test).
-- **Gaps.** No channel outside the browser (phone, pager) and no escalation (A-01, A-09).
+  - An emergency routing left waiting repeats its alert at the department's set time (H-01).
+- **Gaps.** No channel outside the browser (phone, pager) (A-09).
 - **Risk.** Major; medium → low. Residual **3**.
 
 ### H-14 A change approved by someone who should not approve it
@@ -387,7 +406,18 @@ accepts them.
     `test_scenarios_engine.py::test_multi_emergency_each_requires_approval`).
   - The reasons, the per-room options and their uncertainty are shown, and rejecting needs a reason (no
     dedicated test).
-- **Gaps.** Acceptance, override and time-to-approval are not measured, so over-reliance cannot be seen (A-06).
+  - What happens to each proposal is recorded and reported for the day, in counts and minutes with no patient
+    identifiers: approved, rejected, rolled back, replaced before a decision or still waiting, by kind and by the
+    role that decided; rooms staff forced away from the software's pick; and approvals made within 10 seconds of
+    the proposal, shown as a prompt to look rather than as proof that a proposal was not checked
+    (`test_approval_measures.py::test_exact_counts_and_waits_on_hand_built_rows`,
+    `test_approval_measures.py::test_a_room_forced_away_from_the_software_pick_is_recorded_as_an_override`,
+    `test_approval_measures.py::test_an_approval_within_seconds_of_its_proposal_is_counted_as_quick`,
+    `test_approval_measures.py::test_the_report_needs_the_analytics_permission`,
+    `src/components/backend/ApprovalMeasuresPanel.test.tsx`).
+- **Hospital controls.** The department reviews the approval measures at its safety meeting.
+- **Gaps.** The measures show patterns, not whether a given proposal was checked. Who may approve is not yet the
+  department's choice (A-04).
 - **Risk.** Major; medium → medium. Residual **3**.
 
 ### H-19 Reported information mistaken for checked information
@@ -455,16 +485,13 @@ accepts them.
 
 | ID | Action | Hazards | Owner |
 |---|---|---|---|
-| A-01 | Escalate an emergency routing not approved within a set time: repeat the alert, offer a second approver, show a timer on the board | H-01, H-13 | Developer |
 | A-02 | Alert when prediction error, bias or P80/P90 coverage drifts, per room, protocol and time of day; calibrate the transfer ETA model | H-08, H-09 | Developer |
 | A-03 | Shorter sessions and a second factor for approvers (server-side sign-out and idle sign-out are done) | H-14 | Developer |
 | A-04 | Let the department choose which roles, or named people, may approve | H-14, H-18 | Developer, hospital |
 | A-05 | Run the clinical build on the real clock with events from staff and scanners (the build without the offline demo, simulation controls and demo accounts is done) | H-16 | Developer |
-| A-06 | Record acceptance, rejection, override and time to approval, and report them | H-01, H-18 | Developer |
 | A-07 | The hospital confirms the readiness rules, including the stroke pathway's eGFR default, on the department rules page (the page exists; the confirmation is the hospital's) | H-07 | Hospital |
 | A-08 | Design how patient identity reaches the scanner through the RIS worklist | H-11 | Developer, hospital |
 | A-09 | A written downtime procedure and an alert channel outside the browser, owned by the department (the printable list it can use exists) | H-13, H-17 | Hospital |
-| A-10 | A test for the approval refused when a patient started on another room after the preview | H-03 | Developer |
 | A-11 | Decide whether to limit how often and how far one booked patient is pushed back in a day | H-06 | Developer, hospital |
 | A-12 | Usability test round 2 with no safety errors ([USABILITY_TEST.md](USABILITY_TEST.md)): no "not known" saved as "no", no unchecked item marked checked, no wrong patient, no reply item saved without being read (if it happens, untick by default) | H-19, H-20 | Developer, hospital |
 
@@ -474,6 +501,9 @@ accepts them.
 |---|---|---|
 | 17 Dec 2026 | First draft; tests added for H-04, H-06 and H-14 (two) | Development team |
 | 20 Dec 2026 | H-19 and H-20 added (readiness card, referral reply); A-03, A-05 narrowed; A-07, A-09 updated; H-07, H-14, H-16, H-17 controls added | Development team |
+| 21 Dec 2026 | H-03: the test for the refused stale approval added, so its action is closed (its number is not reused) | Development team |
+| 21 Dec 2026 | H-01, H-13: escalation of an emergency routing waiting for approval (repeated alert, second approver, board timer) added, closing that action. Residual ratings unchanged while A-09 is open | Development team |
+| 21 Dec 2026 | H-01, H-18: decisions recorded and reported (outcomes, roles, overrides, emergency waits, quick approvals), closing that action. H-18 stays at 3 until who may approve is the department's choice (A-04) | Development team |
 
 Next review: when an open action closes, when a feature changes a hazard's causes or controls, and before any
 use outside the synthetic demo. A hospital's clinical safety officer signs the version it accepts.

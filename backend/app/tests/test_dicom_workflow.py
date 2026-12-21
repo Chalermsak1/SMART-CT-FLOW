@@ -9,7 +9,7 @@ from sqlalchemy import select
 from app.integrations.dicom import mpps as P
 from app.integrations.dicom import uids
 from app.models import (
-    CTMachine, ExaminationOrder, Notification, PerformedProcedureStep, PredictionResult, QueueEntry, ScanSession,
+    CTMachine, EmergencyCase, ExaminationOrder, Notification, PerformedProcedureStep, PredictionResult, QueueEntry, ScanSession,
 )
 from app.scheduler.state import build_state
 from app.services import modality as M
@@ -248,3 +248,26 @@ def _gateway_port() -> int:
     from app.integrations.dicom import server
 
     return server.gateway.port
+
+
+def test_an_approval_is_refused_when_a_patient_started_in_another_room_after_the_preview(day, api, db):
+    """H-03 / A-10: the proposal put a waiting patient in CT-1; the CT-2 scanner then started that patient. Approving
+    the proposal now would book them in two rooms, so it is refused until someone asks for a new preview."""
+    _scanner_room(api, db, mid="CT-2")
+    case = api("er.staff", "POST", "emergencies", json={"emergency_type": "stroke"}).json()
+    plan = api("radtech", "GET", f"scheduler/plans/{case['proposed_plan_id']}").json()
+    db.expire_all()
+    moved = next(a for a in sorted(plan["assignments"], key=lambda a: a["start_min"])
+                 if not a["locked"] and a["machine_id"] == "CT-1" and a["exam_id"] != case["exam_id"]
+                 and db.get(ExaminationOrder, a["exam_id"]).status in WAITING)
+    ex = db.get(ExaminationOrder, moved["exam_id"])
+    M.mpps_create(db, _n_create(ex.accession), "1.2.826.0.1.3680043.10.310", calling_ae="CT2", now=sim_now(db))
+    db.commit()
+    act = api("radtech", "GET", "scheduler/plans/active").json()
+    r = api("radiologist", "POST", f"emergencies/{case['id']}/approve", json={"expected_active_version": act["version"]})
+    assert r.status_code == 409, r.text
+    assert r.json()["error"]["code"] == "stale_schedule_version"
+    assert f"{ex.accession} started on CT-2" in r.json()["error"]["message"]
+    db.expire_all()
+    assert db.get(EmergencyCase, case["id"]).status == "proposed"  # nothing was committed
+    assert api("radtech", "GET", "scheduler/plans/active").json()["version"] == act["version"]

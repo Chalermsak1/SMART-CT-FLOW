@@ -307,3 +307,15 @@ acceptance to arrival, notice before arrival, door/arrival to CT, items not know
 reported items that differed from the original, imaging done elsewhere used or repeated, and proposals not
 followed. Counts and minutes only; values are held back below five cases.
 
+**Approval measures** (Live view → *Approval measures*, `analytics:run`; `GET /api/v1/analytics/approval-measures`):
+what happened to each proposal today (approved, rejected, rolled back, replaced before a decision, still waiting),
+by kind and by the role that decided; how long emergency routings waited for a decision, how many went past the
+department's time and how many alerts were repeated; rooms staff forced away from the software's pick; and
+approvals made within 10 seconds of the proposal, a prompt to look at how proposals are checked rather than proof
+that one was not. Counts and minutes only.
+
+**Approval escalation** (*Department rules*, `department:settings`): an emergency routing that waits longer than
+the department's time (default 3 minutes, 1–30) repeats its critical alert at each multiple of that time and asks
+any radiologist or chief radiographer on duty to decide; the emergency board shows the wait. Escalating never
+approves, rejects or changes anything.
+

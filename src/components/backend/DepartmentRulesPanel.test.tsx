@@ -68,6 +68,21 @@ describe('DepartmentRulesPanel', () => {
     expect((await screen.findByRole('alert')).textContent).toMatch(/changed meanwhile/);
   });
 
+  it('saves the time an emergency routing may wait for approval, and refuses one outside 1–30', async () => {
+    vi.spyOn(api, 'departmentSettings').mockResolvedValue({ ...settings, readiness_rules_confirmed: true, approval_escalate_min: 3 });
+    const save = vi.spyOn(api, 'updateDepartmentSettings').mockResolvedValue({ ...settings, readiness_rules_confirmed: true, approval_escalate_min: 5 });
+    renderWithBackend(<DepartmentRulesPanel />, { perms: ['department:settings'] });
+    const field = await screen.findByLabelText(/Repeat the alert when an emergency routing waits for approval/);
+    expect((field as HTMLInputElement).value).toBe('3');
+    fireEvent.change(field, { target: { value: '45' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save department rules' }));
+    expect((await screen.findByRole('alert')).textContent).toMatch(/1 to 30/);
+    expect(save).not.toHaveBeenCalled();
+    fireEvent.change(field, { target: { value: '5' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save department rules' }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith({ approval_escalate_min: 5, expected_version: 2 }));
+  });
+
   it('is not shown without department:settings', () => {
     const spy = vi.spyOn(api, 'departmentSettings').mockResolvedValue(settings);
     const { container } = renderWithBackend(<DepartmentRulesPanel />, { perms: ['clinical:read'] });

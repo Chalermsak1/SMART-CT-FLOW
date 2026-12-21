@@ -16,6 +16,7 @@ import { BackendMachineCard } from './BackendMachineCard';
 import { EmergencyBoard } from './EmergencyBoard';
 import { DepartmentRulesPanel } from './DepartmentRulesPanel';
 import { CaseProvider } from './CaseDialog';
+import { ApprovalMeasuresPanel } from './ApprovalMeasuresPanel';
 import { ReferralMeasuresPanel } from './ReferralMeasuresPanel';
 import { ApprovalsPanel, BackendKpis, BackendPrepPanel, BackendTransferPanel } from './BackendPanels';
 
@@ -386,6 +387,15 @@ function LiveView() {
           <summary className="cursor-pointer rounded-2xl px-5 py-3 text-[13.5px] font-semibold text-ink">{tr('meas.show')}</summary>
           <div className="px-1 pb-1">
             <ReferralMeasuresPanel />
+          </div>
+        </details>
+      )}
+
+      {be.can('analytics:run') && (
+        <details className="rounded-2xl bg-white shadow-(--shadow-card) ring-1 ring-black/[0.05]">
+          <summary className="cursor-pointer rounded-2xl px-5 py-3 text-[13.5px] font-semibold text-ink">{tr('am.show')}</summary>
+          <div className="px-1 pb-1">
+            <ApprovalMeasuresPanel />
           </div>
         </details>
       )}

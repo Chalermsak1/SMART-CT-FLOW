@@ -174,6 +174,8 @@ class DepartmentSettingsUpdate(Strict):
     door_to_ct_target_min: float | None = Field(default=None, gt=0, le=240)
     ct_within_target_min: float | None = Field(default=None, gt=0, le=240)
     idle_signout_min: int | None = Field(default=None, ge=5, le=120, description="sign shared computers out after this idle time")
+    approval_escalate_min: int | None = Field(default=None, ge=1, le=30,
+                                              description="repeat the alert each time an emergency routing has waited this long for approval")
     readiness_rules: dict[Pathway, ReadinessRuleIn] | None = Field(default=None, description="only the pathways to change")
     iv_request_text: str | None = Field(default=None, max_length=120, description="'' clears it")
     expected_version: int | None = None
