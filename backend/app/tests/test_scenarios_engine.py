@@ -46,17 +46,21 @@ def test_case_scenarios_produce_expected_case(engine, api, db, scenario, case):
 
 def test_scenario_reset_is_reproducible_whatever_ran_before(engine, api, db):
     """A reset scenario is a pure function of (scenario, seed, size, start): learning state left by earlier
-    activity in the process (duration calibration, recalibration counter) must not change the seeded day."""
+    activity in the process (duration calibration, recalibration counter) must not change the seeded day, and nor
+    may database ids, which PostgreSQL never reuses (the day is compared by its own accession numbers)."""
     def seeded_day():
         db.expire_all()
-        return db.execute(select(ScanSession.exam_id, ScanSession.machine_id, ScanSession.status, ScanSession.room_in_at)
-                          .order_by(ScanSession.exam_id)).all()
+        return db.execute(select(ExaminationOrder.accession, ScanSession.machine_id, ScanSession.status, ScanSession.room_in_at)
+                          .join(ExaminationOrder, ExaminationOrder.id == ScanSession.exam_id)
+                          .order_by(ExaminationOrder.accession)).all()
 
     seed("emergency_case2", start=600)
+    _advance(api, 30)  # the scripted stroke arrives at 10:00:30; its synthetic room time and readiness play out
     first = seeded_day()
     seed("multi_emergency", start=600)
     _advance(api, 45)  # completions → the engine refits calibration from this other day
     seed("emergency_case2", start=600)
+    _advance(api, 30)
     assert seeded_day() == first
 
 

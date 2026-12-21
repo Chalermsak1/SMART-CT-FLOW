@@ -31,7 +31,7 @@ from app.services import department as D
 from app.services.audit import audit
 from app.services.clock import SimNow
 from app.services.events import emit, log_event
-from app.services.intake import attach_truth, create_exam, create_patient, next_code
+from app.services.intake import attach_truth, create_exam, create_patient, day_seq, next_code
 from app.services.notifications import notify
 from app.services.predictions import refresh_estimates
 from app.services.schedule import create_plan, run_optimizer
@@ -122,12 +122,12 @@ def emergency_dict(case: EmergencyCase, now: SimNow) -> dict:
     }
 
 
-def eta_error_min(exam_id: int, eta_min: float) -> float:
+def eta_error_min(seq: int, eta_min: float) -> float:
     """Synthetic arrival error for a pre-alert (actual − announced): a little late on average, wider for longer ETAs.
 
     An assumption of the simulation, not a measured property of any ambulance service.
     """
-    rng = np.random.default_rng(30_000 + exam_id)
+    rng = np.random.default_rng(30_000 + seq)  # seq: the exam's number within its day (intake.day_seq)
     return float(max(-0.5 * eta_min, rng.normal(1.0, 1.0 + 0.12 * eta_min)))
 
 
@@ -172,12 +172,12 @@ def create_emergency(db: Session, *, user: User, emergency_type: str, now: SimNo
             task.note = "not yet confirmed at registration" if reported[task.kind] is None else "reported not done at registration"
     if not prealert:
         exam.arrived_at = now.at(door)
-    rng = np.random.default_rng(10_000 + exam.id)
+    rng = np.random.default_rng(10_000 + day_seq(exam))
     truth = attach_truth(db, exam, sample_truth(rng, protocol=prof["protocol"], contrast=prof["contrast"],
                                                 mobility=mobility, category="ER", isolation=isolation,
                                                 emergency_type=emergency_type))
     if prealert:
-        truth.arrival_lateness_min = round(eta_error_min(exam.id, eta_min), 3)
+        truth.arrival_lateness_min = round(eta_error_min(day_seq(exam), eta_min), 3)
     case = EmergencyCase(code=next_code(db, "er", "ER"), patient_id=patient.id, exam_id=exam.id,
                          emergency_type=emergency_type, door_at=now.at(door), status="received", created_by=user.id,
                          source=source, prealert_at=now.utc if prealert else None,

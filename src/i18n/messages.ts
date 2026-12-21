@@ -363,6 +363,7 @@ export const messages = {
   'msg.readValue': { th: 'ค่าที่อ่านได้', en: 'Read from the reply' },
   'msg.save': { th: 'บันทึก', en: 'Save' },
   'msg.notRead': { th: 'อ่านไม่ได้ — เพิ่มเองในข้อมูลผู้ป่วย', en: 'Not read — add it by hand in the case' },
+  'msg.alreadyChecked': { th: 'ตรวจกับเอกสารต้นฉบับแล้ว — ถ้าไม่ตรง บันทึกความต่างในข้อมูลผู้ป่วย', en: 'Already checked against the original — record a difference in the case' },
   'msg.departed': { th: 'ออกจาก รพ. ต้นทาง', en: 'Left the referring hospital' },
   'msg.use': { th: 'ใช้ {item}', en: 'Use {item}' },
   'msg.confirmSave': { th: 'ยืนยันและบันทึก', en: 'Confirm and save' },

@@ -9,7 +9,9 @@ from pathlib import Path
 _TMP = Path(tempfile.mkdtemp(prefix="smartct-tests-"))
 os.environ.update({
     "SMARTCT_ENVIRONMENT": "test",
-    "SMARTCT_DATABASE_URL": f"sqlite:///{_TMP / 'test.db'}",
+    # SMARTCT_TEST_DATABASE_URL runs the whole suite on another database, such as a disposable, empty PostgreSQL
+    # (never one shared with SMARTCT_TEST_POSTGRES_URL: those tests drop its schema). The default is a new SQLite file.
+    "SMARTCT_DATABASE_URL": os.environ.get("SMARTCT_TEST_DATABASE_URL") or f"sqlite:///{_TMP / 'test.db'}",
     "SMARTCT_SEED_ON_STARTUP": "false",
     "SMARTCT_SIM_AUTOSTART": "false",
     "SMARTCT_OPTIMIZER_TIME_LIMIT_S": "1.5",

@@ -4,7 +4,7 @@ import type { CaseView } from '../../api/types';
 import { useT } from '../../i18n';
 import { Modal } from '../layout/primitives';
 import { CaseContext, type CaseKind } from './caseContext';
-import { clockOf } from './caseFormat';
+import { clockOf, protocolName } from './caseFormat';
 import { CaseAudit, CaseTimeline } from './CaseTimeline';
 import { ReadinessCard } from './ReadinessCard';
 
@@ -27,7 +27,7 @@ function CaseDialog({ kind, id, onClose }: { kind: CaseKind; id: number; onClose
   const header = view
     ? [
         view.pseudo_id,
-        view.protocol,
+        protocolName(view.protocol),
         view.contrast == null ? null : t(view.contrast ? 'case.contrast' : 'case.noContrast'),
         view.from ? t('case.from', { from: view.from }) : null,
       ]

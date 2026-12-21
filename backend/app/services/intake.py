@@ -22,6 +22,13 @@ def new_pseudo_id(db: Session) -> str:
             return pid
 
 
+def day_seq(exam: ExaminationOrder) -> int:
+    """The exam's number within its service day (EX261221-0023 → 23), the seed of its synthetic outcomes. Never the
+    database id: PostgreSQL does not reuse ids, so after a reset the same seeded day would get other ids and play out
+    differently (SQLite reuses them, which hid this)."""
+    return int(exam.accession.rsplit("-", 1)[1])
+
+
 def next_code(db: Session, key: str, prefix: str, width: int = 3) -> str:
     st = db.get(SimState, 1)
     counters = dict(st.counters or {}) if st else {}

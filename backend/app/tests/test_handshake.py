@@ -3,6 +3,8 @@ only for the fields a person confirmed, and never into the wrong patient's case.
 
 from __future__ import annotations
 
+import pytest
+
 from app.models import AuditLog, Patient, TransferCase
 from app.tests.conftest import seed
 
@@ -104,7 +106,8 @@ def test_preview_reads_without_saving(api, engine, db):
 def test_only_confirmed_fields_are_saved_as_reported_from_line(api, engine, db):
     seed()
     tr = _referral(api, db)
-    dep = _now_hhmm(api)
+    assert api("admin", "POST", "simulation/advance", json={"minutes": 10}).status_code == 200
+    dep = _now_hhmm(api)  # 5 minutes ago: after the acceptance, as a departure must be
     text = REPLY.format(code=tr.code, departed=dep)
     r = api("coordinator.b", "POST", f"transfers/{tr.id}/reply",
             json={"text": text, "confirm": ["weight", "egfr"], "departed_confirmed": True})
@@ -149,3 +152,48 @@ def test_thai_text_round_trips_through_reply_and_audit(api, engine, db):
     assert any("แขนซ้าย" in str(x["detail"]) for x in rows)
     db.expire_all()
     assert db.get(Patient, tr.patient_id).iv_in_situ is True
+
+
+def test_preview_names_the_items_already_checked_against_the_original(api, engine, db):
+    # A reply can no longer change an item a nurse has checked against the paper original; the dialog locks it.
+    seed()
+    tr = _referral(api, db)
+    base = f"cases/transfer/{tr.id}/readiness"
+    assert api("coordinator.b", "POST", f"{base}/weight/report", json={"value": {"kg": 72}, "channel": "phone"}).status_code == 200
+    assert api("nurse", "POST", f"{base}/weight/check", json={"matches": True}).status_code == 200
+    r = api("coordinator.b", "POST", f"transfers/{tr.id}/reply/preview", json={"text": REPLY.format(code=tr.code, departed="__:__")})
+    assert r.status_code == 200, r.text
+    assert r.json()["already_checked"] == ["weight"]
+
+
+def test_a_departure_before_the_referral_was_accepted_is_refused_and_nothing_is_saved(api, engine, db):
+    # A slip in the reply ("08:00" for a referral accepted at 10:00) would date the trip before the referral existed
+    # and put the expected arrival in the past.
+    seed()  # 10:00
+    tr = _referral(api, db)
+    r = api("coordinator.b", "POST", f"transfers/{tr.id}/reply",
+            json={"text": REPLY.format(code=tr.code, departed="08:00"), "confirm": ["weight"], "departed_confirmed": True})
+    assert r.status_code == 422, r.text
+    assert "before the referral was accepted" in r.json()["error"]["message"]
+    facts = {f["key"]: f for f in api("nurse", "GET", f"cases/transfer/{tr.id}").json()["facts"]}
+    assert facts["weight"]["state"] == "not_known"
+    db.expire_all()
+    assert db.get(TransferCase, tr.id).status == "accepted"
+
+
+def test_a_departure_just_after_midnight_is_dated_tonight_not_this_morning(api, engine, db):
+    # The demo clock can be moved past midnight (minute 1440 and on); "00:05" then means 5 minutes ago, not 00:05
+    # this morning, before the referral was accepted.
+    from app.services.clock import sim_now
+
+    seed(start=23 * 60)
+    assert api("admin", "POST", "simulation/advance", json={"minutes": 70}).status_code == 200  # 00:10
+    tr = _referral(api, db)  # accepted at 00:10
+    assert api("admin", "POST", "simulation/advance", json={"minutes": 5}).status_code == 200  # 00:15
+    r = api("coordinator.b", "POST", f"transfers/{tr.id}/reply",
+            json={"text": REPLY.format(code=tr.code, departed="00:12"), "confirm": [], "departed_confirmed": True})
+    assert r.status_code == 200, r.text
+    assert r.json()["departed"] == "00:12"
+    db.expire_all()
+    t = db.get(TransferCase, tr.id)
+    assert sim_now(db).minutes(t.departed_at) == pytest.approx(24 * 60 + 12)

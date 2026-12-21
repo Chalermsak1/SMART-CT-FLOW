@@ -17,6 +17,15 @@ jobs:
         image: redis:7-alpine
         ports: ["6379:6379"]
         options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
+      # A disposable PostgreSQL for the tests that build the schema the way production does (migrations and
+      # create_all, the append-only audit trigger). Exists only for this job; the password is not a secret.
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: ci-only
+          POSTGRES_DB: smartct_test
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres -d smartct_test" --health-interval 5s --health-timeout 3s --health-retries 10
     defaults:
       run:
         working-directory: backend
@@ -28,11 +37,49 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements*.txt
       - run: pip install -r requirements-dev.txt -r requirements-ml.txt
-      - name: pytest (incl. Redis fan-out and the optional LightGBM / CatBoost backends)
+      - name: pytest (incl. Redis fan-out, PostgreSQL schema and audit trigger, optional LightGBM / CatBoost backends)
         env:
           SMARTCT_ENVIRONMENT: test
           SMARTCT_TEST_REDIS_URL: redis://localhost:6379/15
-        run: python -m pytest -q -p no:warnings
+          SMARTCT_TEST_POSTGRES_URL: postgresql+psycopg://postgres:ci-only@localhost:5432/smartct_test
+        run: python -m pytest -p no:warnings -rs
+      - name: the PostgreSQL tests ran (a skip would hide a broken production schema)
+        env:
+          SMARTCT_ENVIRONMENT: test
+          SMARTCT_TEST_POSTGRES_URL: postgresql+psycopg://postgres:ci-only@localhost:5432/smartct_test
+        run: |
+          set -o pipefail
+          python -m pytest -p no:warnings -rs app/tests/test_schema_upgrade.py | tee $RUNNER_TEMP/pg.log
+          ! grep -q "SKIPPED" $RUNNER_TEMP/pg.log
+
+  backend-postgres:
+    # The whole backend suite again on PostgreSQL, the database production uses. SQLite reuses ids after a reset,
+    # which once hid a seeded day that played out differently on PostgreSQL.
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: ci-only
+          POSTGRES_DB: smartct_suite
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres -d smartct_suite" --health-interval 5s --health-timeout 3s --health-retries 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - run: pip install -r requirements-dev.txt -r requirements-ml.txt
+      - name: "pytest on PostgreSQL (SMARTCT_TEST_POSTGRES_URL stays unset here: those tests drop the schema)"
+        env:
+          SMARTCT_ENVIRONMENT: test
+          SMARTCT_TEST_DATABASE_URL: postgresql+psycopg://postgres:ci-only@localhost:5432/smartct_suite
+        run: python -m pytest -p no:warnings -rs
 
   frontend:
     runs-on: ubuntu-latest

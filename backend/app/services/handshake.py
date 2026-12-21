@@ -6,12 +6,13 @@ API is assumed. It names the patient only by the referral code.
 
 from __future__ import annotations
 
+import math
 from datetime import datetime
 
 from sqlalchemy.orm import Session
 
 from app.core.errors import Conflict, ValidationFailed
-from app.core.timeutil import to_local_iso
+from app.core.timeutil import clock, to_local_iso
 from app.models import Hospital, TransferCase, User
 from app.services import department as D
 from app.services import readiness_facts as R
@@ -80,6 +81,20 @@ def preview_reply(tr: TransferCase, text: str) -> ParsedReply:
     return parsed
 
 
+def already_checked(db: Session, tr: TransferCase) -> list[str]:
+    """Items already compared with the original (checked, or found to differ): a reply can no longer change them."""
+    facts = R.facts_for(db, tr.patient_id)
+    return [k for k in FACT_KEYS if k in facts and facts[k].status in ("checked", "differs")]
+
+
+def _latest_minute_at_or_before(hhmm: str, now_minute: float) -> float:
+    """A time of day ("00:12") as the latest such minute of the service day at or before now: the clock counts on
+    past midnight (00:12 after 23:59 is minute 1452), so a time of day alone does not say which day it was."""
+    h, m = (int(x) for x in hhmm.split(":"))
+    minute = h * 60 + m
+    return minute + 1440 * math.floor((now_minute + 1e-6 - minute) / 1440)
+
+
 def save_reply(db: Session, *, tr: TransferCase, text: str, confirm: list[str], departed_confirmed: bool, user: User,
                now: SimNow) -> dict:
     """Save only what a person confirmed, as reported by LINE (reply time = now). Re-reads the text server-side."""
@@ -92,6 +107,15 @@ def save_reply(db: Session, *, tr: TransferCase, text: str, confirm: list[str], 
     empty = [k for k in confirm if parsed.fields.get(k) is None]
     if empty:
         raise ValidationFailed(f"could not read {', '.join(empty)} from the reply; untick it or add it by hand")
+    departed_minute = None
+    if departed_confirmed:
+        if parsed.departed is None:
+            raise ValidationFailed("no departure time could be read; untick it or record the departure by hand")
+        departed_minute = _latest_minute_at_or_before(parsed.departed, now.minute)
+        accepted = now.minutes(tr.accepted_at)
+        if accepted is not None and departed_minute < accepted - 1e-6:
+            raise ValidationFailed(f"departure {parsed.departed} is before the referral was accepted "
+                                   f"({clock(accepted)}); check the time in the reply, or untick it")
     rule = D.readiness_rule(db, f"referral_{tr.urgency}")
     saved = []
     for k in FACT_KEYS:
@@ -100,16 +124,9 @@ def save_reply(db: Session, *, tr: TransferCase, text: str, confirm: list[str], 
                      note="pasted reply", happened_at=now.utc, rule=rule, user=user, now=now)
             saved.append(k)
     departed = None
-    if departed_confirmed:
-        if parsed.departed is None:
-            raise ValidationFailed("no departure time could be read; untick it or record the departure by hand")
-        h, m = (int(x) for x in parsed.departed.split(":"))
-        minute = h * 60 + m
-        if minute > now.minute + 1e-6:
-            raise ValidationFailed(f"departure {parsed.departed} is later than now")
-        if tr.status in ("accepted", "patient_ready"):
-            T.depart(db, tr=tr, user=user, now=now, happened_at_minute=float(minute), note="from pasted reply")
-            departed = parsed.departed
+    if departed_minute is not None and tr.status in ("accepted", "patient_ready"):
+        T.depart(db, tr=tr, user=user, now=now, happened_at_minute=departed_minute, note="from pasted reply")
+        departed = parsed.departed
     audit(db, user=user, action="referral.reply_recorded", entity_type="transfer", entity_id=tr.id,
           detail={"saved": saved, "departed": departed, "channel": "line", "recorded_at": to_local_iso(now.utc)})
     log_event(db, day=now.day, sim_at=now.utc, kind="transfer.reply_recorded", category="transfer", exam_id=tr.exam_id,

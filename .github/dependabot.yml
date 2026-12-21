@@ -1,0 +1,29 @@
+# Dependabot opens one grouped pull request per ecosystem when updates exist; CI and Security run on each.
+# Nothing merges by itself: a person reviews every update.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /backend
+    schedule: { interval: monthly }
+    open-pull-requests-limit: 3
+    groups:
+      python: { patterns: ["*"] }
+
+  - package-ecosystem: npm
+    directory: /
+    schedule: { interval: monthly }
+    open-pull-requests-limit: 3
+    groups:
+      npm: { patterns: ["*"] }
+
+  - package-ecosystem: docker
+    directories: ["/", "/backend"]
+    schedule: { interval: monthly }
+    groups:
+      docker: { patterns: ["*"] }
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: monthly }
+    groups:
+      actions: { patterns: ["*"] }

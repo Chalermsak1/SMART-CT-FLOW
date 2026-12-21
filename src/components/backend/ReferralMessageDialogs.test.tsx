@@ -61,6 +61,20 @@ describe('PasteReplyDialog', () => {
     expect(onClose).toHaveBeenCalled();
   });
 
+  it('leaves an item already checked against the original unticked and locked, so the rest can still be saved', async () => {
+    vi.spyOn(api, 'previewReply').mockResolvedValue({ ...preview, already_checked: ['weight'] });
+    const save = vi.spyOn(api, 'saveReply').mockResolvedValue({ saved: ['prev_contrast_reaction', 'kidney_risk', 'egfr', 'outside_imaging'], departed: '14:10' });
+    renderWithBackend(<PasteReplyDialog tr={tr} open onClose={vi.fn()} />, { perms: ['transfers:write'] });
+    fireEvent.change(screen.getByLabelText('Reply text'), { target: { value: 'TR-007\n…' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Read reply' }));
+    const table = await screen.findByRole('table');
+    const weight = within(table).getByRole('checkbox', { name: /Use Weight/ }) as HTMLInputElement;
+    expect([weight.checked, weight.disabled]).toEqual([false, true]);
+    expect(within(table).getByText(/Already checked against the original/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm and save' }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith(7, 'TR-007\n…', ['prev_contrast_reaction', 'kidney_risk', 'egfr', 'outside_imaging'], true));
+  });
+
   it('shows a wrong-patient refusal and saves nothing', async () => {
     vi.spyOn(api, 'previewReply').mockRejectedValue(new ApiError(409, 'conflict', 'this reply is for TR-008, not TR-007; check you picked the right patient. Nothing was saved'));
     const save = vi.spyOn(api, 'saveReply');

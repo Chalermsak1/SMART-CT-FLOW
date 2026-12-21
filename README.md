@@ -624,7 +624,9 @@ the audit comment.
 ## ✅ Tests
 
 ```bash
-cd backend && SMARTCT_ENVIRONMENT=test .venv/bin/python -m pytest -q
+cd backend && SMARTCT_ENVIRONMENT=test .venv/bin/python -m pytest
+# the same suite on PostgreSQL (a disposable, empty database; production uses PostgreSQL):
+SMARTCT_TEST_DATABASE_URL=postgresql+psycopg://user:password@localhost:5432/empty_db .venv/bin/python -m pytest
 ```
 
 Covers queue allocation, Case 1 / Case 2 routing, CP-SAT vs. greedy under short time limits, active-scan
@@ -660,8 +662,12 @@ Browser end-to-end checks (headless Chromium through `playwright-core`; install 
 | `npm run e2e:a11y` | axe-core WCAG 2.0–2.2 A/AA rules on the sign-in dialog and every view, server mode and offline demo |
 | `npm run e2e:demo` | the 14 frontend acceptance checks in the offline demo |
 
-CI: [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the backend tests (with a Redis service),
-frontend lint / type check / unit tests / build, and the three browser suites against a live backend.
+CI: [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the backend tests (with Redis, and the
+PostgreSQL schema and audit-trigger tests), the whole backend suite again on PostgreSQL, frontend lint / type
+check / unit tests / build, and the three browser suites against a live backend.
+[`.github/workflows/security.yml`](.github/workflows/security.yml) checks the Python and npm packages for known
+vulnerabilities (`pip-audit`, `npm audit`) on every push and weekly, and Dependabot proposes updates monthly for a
+person to review.
 
 ## 🔧 Configuration
 

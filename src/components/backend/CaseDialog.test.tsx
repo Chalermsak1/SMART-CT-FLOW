@@ -61,6 +61,13 @@ const row = (dialog: HTMLElement, name: RegExp) => within(dialog).getByRole('gro
 afterEach(() => vi.restoreAllMocks());
 
 describe('CaseDialog', () => {
+  it('names the scan in the header rather than showing its code', async () => {
+    const { dialog } = await open(['readiness:read']);
+    const header = within(dialog).getByText('SYN-1234', { exact: false });
+    expect(header.textContent).toContain('CT angiography');
+    expect(header.textContent).not.toMatch(/\bcta\b/);
+  });
+
   it('lets a nurse check reported items against the original, and only those', async () => {
     const { dialog } = await open(['clinical:read', 'readiness:record', 'readiness:check']);
     expect(within(row(dialog, /eGFR/)).getByRole('button', { name: /Matches original/ })).toBeTruthy();

@@ -21,7 +21,7 @@ from app.services import schedule as S
 from app.services.audit import audit
 from app.services.clock import sim_now
 from app.services.events import log_event
-from app.services.intake import attach_truth, create_exam, create_patient
+from app.services.intake import attach_truth, create_exam, create_patient, day_seq
 from app.services.predictions import refresh_estimates
 from app.simulation.synthetic import sample_truth
 
@@ -200,7 +200,7 @@ def create_exam_ep(body: ExamCreate, db: Session = Depends(get_db), user: User =
         appt = body.appointment_minute if body.appointment_minute is not None else now.minute + 45
         lead = sum(t.est_min for t in ex.prep_tasks) + 6
         ex.appointment_at, ex.expected_arrival_at = now.at(appt), now.at(max(now.minute, appt - lead))
-        rng = np.random.default_rng(70_000 + ex.id)
+        rng = np.random.default_rng(70_000 + day_seq(ex))
         attach_truth(db, ex, sample_truth(rng, protocol=ex.protocol_code, contrast=ex.contrast, mobility=p.mobility,
                                           category=p.category, isolation=p.isolation))
         refresh_estimates(ex, p)

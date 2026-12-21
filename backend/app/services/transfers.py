@@ -33,7 +33,7 @@ from app.services import department as D
 from app.services.audit import audit
 from app.services.clock import SimNow
 from app.services.events import emit, log_event
-from app.services.intake import attach_truth, create_exam, create_patient, next_code
+from app.services.intake import attach_truth, create_exam, create_patient, day_seq, next_code
 from app.services.notifications import notify
 from app.services.predictions import refresh_estimates
 from app.simulation.synthetic import RECEIVING, make_profile, make_route, sample_truth
@@ -151,7 +151,7 @@ def create_transfer(db: Session, *, user: User | None, now: SimNow, referring_co
     exam = create_exam(db, patient=patient, protocol=protocol, contrast=contrast, priority=3, day=now.day,
                        status="requested", requested_at=happened_dt,
                        priority_set_by=None, priority_reason=None, await_egfr=rule.get("await_egfr", True))
-    rng = np.random.default_rng(seed if seed is not None else 50_000 + exam.id)
+    rng = np.random.default_rng(seed if seed is not None else 50_000 + day_seq(exam))
     attach_truth(db, exam, sample_truth(rng, protocol=protocol, contrast=exam.contrast, mobility=mobility,
                                         category="TRANSFER", isolation=isolation))
     route = make_route(rng, (ref.map_x, ref.map_y), (RECEIVING["x"], RECEIVING["y"]))

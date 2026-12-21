@@ -428,7 +428,8 @@ export interface CaseView {
 export interface CaseAuditItem { id: number; at: string | null; user: string | null; role: string | null; action: string; detail: Record<string, unknown> | null }
 
 export interface ReferralMessage { message: string; template: string; code: string }
-export interface ReplyPreview { code: string; departed: string | null; fields: Partial<Record<FactKey, FactValue | null>> }
+/** `already_checked`: items already compared with the original, which a reply can no longer change. */
+export interface ReplyPreview { code: string; departed: string | null; fields: Partial<Record<FactKey, FactValue | null>>; already_checked?: FactKey[] }
 
 /** A CT room as `GET /machines` returns it: the local facts a department adjusts (`PUT /machines/{id}/settings`). */
 export interface MachineInfo {

@@ -1,0 +1,38 @@
+# Known vulnerabilities in the packages a fresh install gets (PyPI / OSV and npm advisories). Runs on every push and
+# pull request, and weekly, so a new advisory shows up even in a quiet week. Its own workflow: a red result here
+# names the package, and does not hold up the tests in CI.
+name: Security
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "17 2 * * 1"   # Mondays 02:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python-packages:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: pip-audit (server, tests, optional ML and open-data packages)
+        working-directory: backend
+        run: >
+          pipx run pip-audit --progress-spinner off
+          -r requirements.txt -r requirements-dev.txt -r requirements-ml.txt -r requirements-data.txt
+
+  npm-packages:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: npm audit (moderate and above)
+        run: npm audit --audit-level=moderate

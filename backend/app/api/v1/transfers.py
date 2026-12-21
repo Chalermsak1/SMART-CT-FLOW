@@ -304,7 +304,8 @@ def reply_preview(tid: int, body: ReplyText, db: Session = Depends(get_db),
     tr = _get(db, tid, user)
     require_receiving_hospital_staff(user, tr.receiving_hospital_id)
     parsed = H.preview_reply(tr, body.text)
-    return {"code": parsed.code, "departed": parsed.departed, "fields": parsed.fields}
+    return {"code": parsed.code, "departed": parsed.departed, "fields": parsed.fields,
+            "already_checked": H.already_checked(db, tr)}
 
 
 @router.post("/{tid}/reply", summary="Save only the confirmed items of a pasted reply, as reported by LINE")

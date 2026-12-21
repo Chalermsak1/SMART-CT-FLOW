@@ -17,7 +17,12 @@ from app.services.events import event_dict
 router = APIRouter()
 
 
-@router.get("/audit", tags=["audit"])
+@router.get("/audit", tags=["audit"], summary="The audit trail, newest first (append-only; read by administrators)",
+            description="Every matching row, whatever day it was written: the trail is never filtered or trimmed. "
+                        "With entity_type and entity_id, note that the SQLite demo database can give a new record the "
+                        "id of one wiped by a synthetic-day reset (PostgreSQL never reuses ids); each row's `at` says "
+                        "when it was written. A case's own history (GET /cases/{kind}/{id}/audit) keeps only rows "
+                        "written since that case existed.")
 def audit_log(params: PageParams = Depends(), action: str | None = None, outcome: str | None = None,
               entity_type: str | None = None, entity_id: str | None = None,
               db: Session = Depends(get_db), _: User = Depends(require(Perm.READ_AUDIT))) -> dict:

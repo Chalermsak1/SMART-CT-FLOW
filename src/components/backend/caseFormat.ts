@@ -13,6 +13,15 @@ export const clockOf = (min: number | null | undefined) => {
   return `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
 };
 
+/** A scan's name from the server's protocol code, as the transfer form names it; an unknown code is shown as given. */
+const PROTOCOL_NAMES: Record<string, string> = {
+  brain: 'CT brain',
+  chest: 'CT chest',
+  abdomen: 'CT abdomen / pelvis',
+  cta: 'CT angiography',
+};
+export const protocolName = (code: string | null | undefined) => (code ? (PROTOCOL_NAMES[code] ?? code) : null);
+
 export const channelLabel = (t: T, c: Channel | string | null) => (c ? t(`ch.${c}` as MessageKey) : '—');
 export const factLabel = (t: T, k: FactKey) => t(`fact.${k}` as MessageKey);
 

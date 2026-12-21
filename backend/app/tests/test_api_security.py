@@ -150,7 +150,8 @@ def test_audit_log_is_append_only_across_orm_sql_and_api(day, api, db):
     """Referral P0 #5: AuditLog is strictly append-only — existing records cannot be overwritten or deleted."""
     import pytest
     from sqlalchemy import delete, select, text, update
-    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.exc import DBAPIError  # the trigger's refusal: IntegrityError on SQLite, ProgrammingError on
+    # PostgreSQL (the app handles neither specially: either way the write fails)
 
     from app.models import AuditLog, ImmutableAuditLogError, User
     from app.services.audit import audit
@@ -177,18 +178,18 @@ def test_audit_log_is_append_only_across_orm_sql_and_api(day, api, db):
     db.rollback()
 
     # 3. Bulk SQLAlchemy UPDATE bypassing the ORM unit-of-work is rejected by the DB trigger.
-    with pytest.raises(IntegrityError, match="append-only"):
+    with pytest.raises(DBAPIError, match="append-only"):
         db.execute(update(AuditLog).where(AuditLog.id == entry_id).values(action="tampered.sql").execution_options(synchronize_session=False))
         db.commit()
     db.rollback()
 
     # 4. Bulk SQLAlchemy DELETE and raw SQL DELETE are rejected by the DB trigger.
-    with pytest.raises(IntegrityError, match="append-only"):
+    with pytest.raises(DBAPIError, match="append-only"):
         db.execute(delete(AuditLog).where(AuditLog.id == entry_id).execution_options(synchronize_session=False))
         db.commit()
     db.rollback()
 
-    with pytest.raises(IntegrityError, match="append-only"):
+    with pytest.raises(DBAPIError, match="append-only"):
         db.execute(text("DELETE FROM audit_logs WHERE id = :id"), {"id": entry_id})
         db.commit()
     db.rollback()

@@ -135,7 +135,8 @@ export function PasteReplyDialog({ tr, open, onClose }: Props) {
     try {
       const p = await api.previewReply(tr.id, text);
       setRead(p);
-      const on = new Set<string>(FACT_KEYS.filter((k) => p.fields[k] != null));
+      const done = new Set<string>(p.already_checked ?? []);
+      const on = new Set<string>(FACT_KEYS.filter((k) => p.fields[k] != null && !done.has(k)));
       if (p.departed) on.add('departed');
       setTicked(on);
     } catch (e) {
@@ -167,10 +168,11 @@ export function PasteReplyDialog({ tr, open, onClose }: Props) {
     setTicked(next);
   };
 
-  const rows: { key: string; label: string; value: string | null }[] = read
+  const done = new Set<string>(read?.already_checked ?? []);
+  const rows: { key: string; label: string; value: string | null; locked: boolean }[] = read
     ? [
-        { key: 'departed', label: t('msg.departed'), value: read.departed },
-        ...FACT_KEYS.map((k) => ({ key: k, label: factLabel(t, k), value: valueText(t, k, read.fields[k] ?? null) })),
+        { key: 'departed', label: t('msg.departed'), value: read.departed, locked: false },
+        ...FACT_KEYS.map((k) => ({ key: k, label: factLabel(t, k), value: valueText(t, k, read.fields[k] ?? null), locked: done.has(k) })),
       ]
     : [];
 
@@ -235,9 +237,12 @@ export function PasteReplyDialog({ tr, open, onClose }: Props) {
                   <th scope="row" className="py-1.5 pr-2 font-medium text-ink">
                     {r.label}
                   </th>
-                  <td className="break-words py-1.5 pr-2 text-ink-2">{r.value ?? <span className="italic text-muted">{t('msg.notRead')}</span>}</td>
+                  <td className="break-words py-1.5 pr-2 text-ink-2">
+                    {r.value ?? <span className="italic text-muted">{t('msg.notRead')}</span>}
+                    {r.locked && <span className="mt-0.5 block text-[11.5px] italic text-muted">{t('msg.alreadyChecked')}</span>}
+                  </td>
                   <td className="py-1.5 text-right">
-                    <input type="checkbox" aria-label={t('msg.use', { item: r.label })} checked={ticked.has(r.key)} disabled={r.value == null} onChange={() => toggle(r.key)} className="h-4 w-4" />
+                    <input type="checkbox" aria-label={t('msg.use', { item: r.label })} checked={ticked.has(r.key)} disabled={r.value == null || r.locked} onChange={() => toggle(r.key)} className="h-4 w-4" />
                   </td>
                 </tr>
               ))}
