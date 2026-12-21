@@ -1,4 +1,5 @@
 import { X } from 'lucide-react';
+import { useT } from '../../i18n';
 import type { LucideIcon } from 'lucide-react';
 import { useEffect, useId, useRef } from 'react';
 import type { ReactNode } from 'react';
@@ -8,7 +9,7 @@ import { cn } from '../../lib/format';
 
 export function Card({ className, children, as: Tag = 'section', ...rest }: { className?: string; children: ReactNode; as?: 'section' | 'div' | 'article'; 'aria-label'?: string }) {
   return (
-    <Tag className={cn('card', className)} {...rest}>
+    <Tag className={cn('card min-w-0', className)} {...rest}>
       {children}
     </Tag>
   );
@@ -39,6 +40,7 @@ export function CardHeader({
     success: 'bg-success/10 text-success',
     neutral: 'bg-black/[0.05] text-ink-2',
   }[tone];
+  const { lang } = useT();
   return (
     <div className={cn('flex items-start justify-between gap-3', className)}>
       <div className="flex min-w-0 items-start gap-3">
@@ -49,8 +51,23 @@ export function CardHeader({
         )}
         <div className="min-w-0">
           <h2 className="text-[15px] font-semibold leading-tight tracking-[-0.01em] text-ink">
-            {title}
-            {thai && <span className="thai ml-2 text-[13px] font-normal text-muted">{thai}</span>}
+            {thai && lang === 'th' ? (
+              <>
+                <span className="thai">{thai}</span>
+                <span lang="en" className="ml-2 text-[13px] font-normal text-muted">
+                  {title}
+                </span>
+              </>
+            ) : (
+              <>
+                {title}
+                {thai && (
+                  <span lang="th" className="thai ml-2 text-[13px] font-normal text-muted">
+                    {thai}
+                  </span>
+                )}
+              </>
+            )}
           </h2>
           {subtitle && <p className="mt-0.5 text-[12.5px] leading-snug text-muted">{subtitle}</p>}
         </div>
@@ -116,7 +133,7 @@ export function Segmented<T extends string | number>({
   full?: boolean;
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className={cn('inline-flex rounded-[11px] bg-black/[0.05] p-[3px]', full && 'flex w-full', className)}>
+    <div role="radiogroup" aria-label={label} className={cn('inline-flex max-w-full flex-wrap rounded-[11px] bg-black/[0.05] p-[3px]', full && 'flex w-full', className)}>
       {options.map((o) => {
         const active = o.value === value;
         const Icon = o.icon;
@@ -169,7 +186,7 @@ export function Toggle({ checked, onChange, label, description, icon: Icon }: { 
         role="switch"
         aria-checked={checked}
         onClick={() => onChange(!checked)}
-        className={cn('relative mt-0.5 inline-flex h-[26px] w-[44px] shrink-0 items-center rounded-full transition-colors duration-200', checked ? 'bg-success' : 'bg-black/[0.14]')}
+        className={cn('relative mt-0.5 inline-flex h-[26px] w-[44px] shrink-0 items-center rounded-full outline-ink transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink', checked ? 'bg-success' : 'bg-black/[0.14]')}
       >
         <span className={cn('inline-block h-[22px] w-[22px] rounded-full bg-white shadow-[0_2px_4px_rgba(0,0,0,0.2)] transition-transform duration-200', checked ? 'translate-x-[20px]' : 'translate-x-[2px]')} />
         <span className="sr-only">{checked ? 'On' : 'Off'}</span>
@@ -252,9 +269,9 @@ export function Button({
   ariaLabel?: string;
 }) {
   const v = {
-    primary: 'bg-primary text-white shadow-[0_1px_2px_rgba(0,0,0,0.12),inset_0_1px_0_rgba(255,255,255,0.15)] hover:bg-primary-strong',
+    primary: 'bg-primary text-white outline-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink shadow-[0_1px_2px_rgba(0,0,0,0.12),inset_0_1px_0_rgba(255,255,255,0.15)] hover:bg-primary-strong',
     secondary: 'bg-white text-ink ring-1 ring-inset ring-black/[0.1] shadow-[0_1px_2px_rgba(0,0,0,0.05)] hover:bg-black/[0.03]',
-    danger: 'bg-danger text-white shadow-[0_6px_16px_-6px_rgba(220,38,38,0.6),inset_0_1px_0_rgba(255,255,255,0.18)] hover:bg-red-700',
+    danger: 'bg-danger text-white outline-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink shadow-[0_6px_16px_-6px_rgba(220,38,38,0.6),inset_0_1px_0_rgba(255,255,255,0.18)] hover:bg-red-700',
     ghost: 'text-ink-2 hover:bg-black/[0.05]',
   }[variant];
   const s = { sm: 'h-8 px-2.5 text-[12.5px] rounded-[9px]', md: 'h-9 px-3.5 text-[13px] rounded-[10px]', lg: 'h-10 px-4 text-[14px] rounded-[12px]' }[size];
@@ -265,7 +282,7 @@ export function Button({
       disabled={disabled}
       title={title}
       aria-label={ariaLabel}
-      className={cn('inline-flex select-none items-center justify-center gap-1.5 font-semibold transition-all duration-150 active:scale-[0.98] disabled:opacity-45 disabled:active:scale-100', v, s, className)}
+      className={cn('inline-flex select-none items-center justify-center gap-1.5 font-semibold transition-[background-color,color,box-shadow,transform,opacity] duration-150 active:scale-[0.98] disabled:opacity-45 disabled:active:scale-100', v, s, className)}
     >
       {Icon && <Icon className={size === 'sm' ? 'h-3.5 w-3.5' : 'h-4 w-4'} strokeWidth={2.25} aria-hidden />}
       {children}

@@ -53,7 +53,6 @@
   :focus-visible {
     outline: 2px solid var(--color-primary);
     outline-offset: 2px;
-    border-radius: 8px;
   }
   button {
     cursor: pointer;
@@ -106,5 +105,25 @@
   *::after {
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
+  }
+}
+
+/* Downtime list: only the sheet prints, on plain paper colours. */
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  .downtime-print,
+  .downtime-print * {
+    visibility: visible;
+  }
+  .downtime-print {
+    position: absolute;
+    inset: 0 auto auto 0;
+    width: 100%;
+  }
+  .downtime-sheet tr,
+  .downtime-sheet section {
+    break-inside: avoid;
   }
 }

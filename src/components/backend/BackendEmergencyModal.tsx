@@ -4,6 +4,7 @@ import { ApiError, api, newIdempotencyKey } from '../../api/client';
 import type { ApiEmergencyType, ApiMachineId, EmergencyArrival, EmergencyCaseResponse, WhatIfResponse } from '../../api/types';
 import { useBackend } from '../../hooks/useBackend';
 import { useToast } from '../../hooks/useToast';
+import { useT } from '../../i18n';
 import { EMERGENCY_LABEL } from '../../lib/backendView';
 import { clock, cn, fixed } from '../../lib/format';
 import { Badge, Button, Modal, Segmented } from '../layout/primitives';
@@ -18,11 +19,22 @@ const TYPES: { value: ApiEmergencyType; icon: typeof Brain; hint: string; awaitE
 ];
 
 type Mode = 'door' | 'prealert';
-type Ready = Required<Pick<EmergencyArrival, 'iv_in_situ' | 'contrast_screened' | 'egfr_available'>>;
-// At the door the ED has usually done these; an announced patient is planned as not yet ready until someone reports otherwise.
-const READY_DEFAULT: Record<Mode, Ready> = {
-  door: { iv_in_situ: true, contrast_screened: true, egfr_available: true },
-  prealert: { iv_in_situ: false, contrast_screened: false, egfr_available: false },
+type ReadyAnswer = 'unknown' | 'no' | 'yes';
+type ReadyState = { iv_in_situ: ReadyAnswer; contrast_screened: ReadyAnswer; egfr_available: ReadyAnswer };
+// Never assume readiness has been checked: both ED-door and pre-alert start at "Not known" so clicking through
+// never records unverified checks as done.
+const READY_INITIAL: ReadyState = { iv_in_situ: 'unknown', contrast_screened: 'unknown', egfr_available: 'unknown' };
+const toTriBool = (v: ReadyAnswer): boolean | null => (v === 'yes' ? true : v === 'no' ? false : null);
+const READY_OPTIONS: { value: ReadyAnswer; label: string }[] = [
+  { value: 'unknown', label: 'Not known' },
+  { value: 'no', label: 'No' },
+  { value: 'yes', label: 'Yes' },
+];
+const CASE_SUMMARY: Record<WhatIfResponse['case_type'], string> = {
+  both_idle: 'both CT rooms are free',
+  case1: 'one CT room frees up clearly sooner',
+  case2: 'both CT rooms are busy with similar time left',
+  single: 'only one CT room is compatible',
 };
 const ETAS = [5, 10, 15, 20, 30, 45];
 
@@ -37,12 +49,13 @@ const errText = (e: unknown) => {
 
 export function BackendEmergencyModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const be = useBackend();
+  const { t: T } = useT();
   const toast = useToast();
   const [type, setType] = useState<ApiEmergencyType>('stroke');
   const [mode, setModeRaw] = useState<Mode>('door');
   const [eta, setEta] = useState(15);
   const [source, setSource] = useState<'ems' | 'referral'>('ems');
-  const [ready, setReady] = useState<Ready>(READY_DEFAULT.door);
+  const [ready, setReady] = useState<ReadyState>(READY_INITIAL);
   const [manual, setManual] = useState<ApiMachineId | null>(null);
   const [previewFor, setPreview] = useState<{ key: string; data: WhatIfResponse } | null>(null);
   const [previewErr, setPreviewErr] = useState<{ key: string; msg: string } | null>(null);
@@ -55,7 +68,12 @@ export function BackendEmergencyModal({ open, onClose }: { open: boolean; onClos
   const canApprove = be.can('scheduler:approve');
   const activeVersion = be.snapshot?.schedule.active_version ?? 0;
 
-  const arrival: EmergencyArrival = mode === 'prealert' ? { eta_min: eta, source, ...ready } : { ...ready };
+  const readyPayload: Pick<EmergencyArrival, 'iv_in_situ' | 'contrast_screened' | 'egfr_available'> = {
+    iv_in_situ: toTriBool(ready.iv_in_situ),
+    contrast_screened: toTriBool(ready.contrast_screened),
+    egfr_available: toTriBool(ready.egfr_available),
+  };
+  const arrival: EmergencyArrival = mode === 'prealert' ? { eta_min: eta, source, ...readyPayload } : readyPayload;
   const key = JSON.stringify([type, arrival]);
   const preview = previewFor?.key === key ? previewFor.data : null;
   const loading = open && !proposal && canCreate && !preview && previewErr?.key !== key;
@@ -78,7 +96,7 @@ export function BackendEmergencyModal({ open, onClose }: { open: boolean; onClos
 
   const setMode = (m: Mode) => {
     setModeRaw(m);
-    setReady(READY_DEFAULT[m]);
+    setReady(READY_INITIAL);
     setManual(null);
   };
 
@@ -87,7 +105,7 @@ export function BackendEmergencyModal({ open, onClose }: { open: boolean; onClos
   const close = () => {
     setManual(null);
     setModeRaw('door');
-    setReady(READY_DEFAULT.door);
+    setReady(READY_INITIAL);
     setPreview(null);
     setPreviewErr(null);
     setProposal(null);
@@ -169,7 +187,7 @@ export function BackendEmergencyModal({ open, onClose }: { open: boolean; onClos
           <div>
             <div className="text-[17px] font-semibold tracking-[-0.01em] text-ink">{proposal ? `${proposal.code} — authorize routing${proposal.arrived == null ? ` · arriving ~${clock(proposal.door)}` : ''}` : 'Register Emergency — routing preview'}</div>
             <div className="num text-[12.5px] text-muted">
-              Simulated time {clock(t)} · {proposal ? `proposal v${proposal.proposed_plan?.version} on active v${activeVersion}` : 'CP-SAT what-if on the live queue — nothing is saved yet'}
+              Simulated time {clock(t)} · {proposal ? `proposal v${proposal.proposed_plan?.version} on active v${activeVersion}` : 'Routing preview on the live queue — nothing is saved yet'}
             </div>
           </div>
         </div>
@@ -178,7 +196,7 @@ export function BackendEmergencyModal({ open, onClose }: { open: boolean; onClos
         <>
           <span className="mr-auto flex items-center gap-1.5 text-[12px] text-muted">
             <ShieldCheck className="h-4 w-4 text-success" aria-hidden />
-            Human approval required · active scans are never interrupted
+            {T('em.humanApproval')}
           </span>
           <Button variant="secondary" onClick={close}>
             {proposal ? 'Close' : 'Cancel'}
@@ -247,27 +265,36 @@ export function BackendEmergencyModal({ open, onClose }: { open: boolean; onClos
                   </>
                 )}
               </div>
-              <div className="mt-3 flex flex-wrap gap-x-5 gap-y-2 text-[12.5px] text-ink-2">
-                <span className="font-semibold text-ink">CT readiness known now:</span>
-                {(
-                  [
-                    ['iv_in_situ', 'IV line in place'],
-                    ['contrast_screened', 'Contrast safety screen done'],
-                    ['egfr_available', 'Kidney function (eGFR) result available'],
-                  ] as const
-                ).map(([k, label]) => (
-                  <label key={k} className="inline-flex items-center gap-1.5">
-                    <input type="checkbox" className="h-4 w-4 accent-primary" checked={ready[k]} onChange={(e) => (setReady((r) => ({ ...r, [k]: e.target.checked })), setManual(null))} />
-                    {label}
-                  </label>
-                ))}
+              <div className="mt-3 space-y-2 text-[12.5px] text-ink-2">
+                <div className="font-semibold text-ink">CT readiness checks (starts at Not known until confirmed):</div>
+                <div className="grid gap-2 sm:grid-cols-3">
+                  {(
+                    [
+                      ['iv_in_situ', 'IV line in place'],
+                      ['contrast_screened', 'Contrast safety screen'],
+                      ['egfr_available', 'Kidney function (eGFR)'],
+                    ] as const
+                  ).map(([k, label]) => (
+                    <div key={k} className="flex flex-col gap-1 rounded-xl bg-white px-2.5 py-2 ring-1 ring-inset ring-black/[0.06]">
+                      <span className="text-[12px] font-medium text-ink">{label}</span>
+                      <Segmented
+                        size="sm"
+                        full
+                        label={label}
+                        value={ready[k]}
+                        onChange={(v) => (setReady((r) => ({ ...r, [k]: v })), setManual(null))}
+                        options={READY_OPTIONS}
+                      />
+                    </div>
+                  ))}
+                </div>
               </div>
-              {!ready.egfr_available && !typeInfo?.awaitEgfr && <p className="mt-1.5 text-[11.5px] text-muted">This pathway does not wait for an eGFR result (department protocol setting).</p>}
-              {mode === 'prealert' && (
-                <p className="mt-1.5 text-[11.5px] text-muted">
-                  The room is held for the expected arrival once a radiologist or chief radiographer approves; staff are called in while the patient is on the way. Items not ticked are planned as ED work after arrival and can be reported done as soon as the crew or the referring hospital confirms them.
-                </p>
-              )}
+              {ready.egfr_available !== 'yes' && !typeInfo?.awaitEgfr && <p className="mt-2 text-[11.5px] text-muted">This pathway does not wait for an eGFR result (department protocol setting).</p>}
+              <p className="mt-1.5 text-[11.5px] text-muted">
+                {mode === 'prealert'
+                  ? 'The room is held for the expected arrival once a radiologist or chief radiographer approves; staff are called in while the patient is on the way. Items left Not known or set to No are planned as ED work after arrival until confirmed.'
+                  : 'Items left Not known or set to No are planned as ED preparation until confirmed done on the Emergency board.'}
+              </p>
             </fieldset>
             {loading ? (
               <div className="flex items-center justify-center gap-2 rounded-2xl bg-canvas py-12 text-[13px] text-muted">
@@ -307,7 +334,7 @@ export function BackendEmergencyModal({ open, onClose }: { open: boolean; onClos
                               </div>
                               {a && (
                                 <div className="num text-[11px] text-subtle">
-                                  P90 ~{fixed((o.door_to_ct_min ?? a.door_to_ct_p50) + Math.max(0, a.door_to_ct_p90 - a.door_to_ct_p50))} min
+                                  almost surely under {fixed((o.door_to_ct_min ?? a.door_to_ct_p50) + Math.max(0, a.door_to_ct_p90 - a.door_to_ct_p50))} min
                                   {a.emergencies_ahead ? ` · ${a.emergencies_ahead} earlier emergenc${a.emergencies_ahead === 1 ? 'y' : 'ies'} first` : ''}
                                 </div>
                               )}
@@ -334,13 +361,29 @@ export function BackendEmergencyModal({ open, onClose }: { open: boolean; onClos
                   })}
                 </div>
                 <div className="rounded-2xl bg-canvas p-4">
-                  <div className="text-[13px] font-semibold text-ink">Why {preview.recommended_machine ?? '—'}? · {preview.case_type === 'case1' ? 'Case 1 — similar remaining time on both scanners' : preview.case_type === 'case2' ? 'Case 2 — one scanner frees up clearly sooner' : 'Routing analysis'}</div>
+                  <div className="text-[13px] font-semibold text-ink">
+                    Why {preview.recommended_machine ?? '—'}? · {CASE_SUMMARY[preview.case_type] ?? 'Routing comparison'}
+                  </div>
                   <ul className="mt-1.5 list-disc space-y-0.5 pl-5 text-[12px] leading-snug text-ink-2">
                     {preview.rationale.slice(0, 5).map((r) => (
                       <li key={r}>{r}</li>
                     ))}
                   </ul>
-                  {opt?.solver && <p className="num mt-2 text-[11px] text-subtle">CP-SAT {opt.solver.status.toLowerCase()} in {opt.solver.solve_ms} ms · window {opt.solver.window}</p>}
+                  {opt?.solver && (
+                    <details className="mt-2 text-[11.5px] text-subtle">
+                      <summary className="cursor-pointer font-medium text-muted hover:text-ink">Details</summary>
+                      <div className="num mt-1 space-y-0.5 pl-1">
+                        <div>
+                          Solver: CP-SAT {opt.solver.status.toLowerCase()} in {opt.solver.solve_ms} ms · window {opt.solver.window} · case {preview.case_type}
+                        </div>
+                        {opt.analysis && (
+                          <div>
+                            {opt.machine_id}: door-to-CT P50 {fixed(opt.analysis.door_to_ct_p50)} min / P90 {fixed(opt.analysis.door_to_ct_p90)} min · room free P50 {clock(opt.analysis.available_at)} / P90 {clock(opt.analysis.available_p90)}
+                          </div>
+                        )}
+                      </div>
+                    </details>
+                  )}
                 </div>
               </>
             )}

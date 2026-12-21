@@ -236,12 +236,14 @@ registers transfers from the referral call, all without software.
 |---|---|
 | [docs/DEMO.md](docs/DEMO.md) | Step-by-step demo walkthroughs, role by role |
 | [docs/BENEFIT.md](docs/BENEFIT.md) | The measured benefit, with its uncertainty and where it does not help |
-| [docs/HOSPITAL_FIT.md](docs/HOSPITAL_FIT.md) | Fitting it to a hospital: hours, rooms, adding a CT room, pre-alerts and readiness, importing room times |
+| [docs/HOSPITAL_FIT.md](docs/HOSPITAL_FIT.md) | Fitting it to a hospital: hours, rooms, adding a CT room, pre-alerts and readiness, importing room times, department rules, the readiness card and the referral message |
 | [docs/DICOM.md](docs/DICOM.md) | CT scanner integration: Modality Worklist and MPPS |
 | [docs/DATA_SOURCES.md](docs/DATA_SOURCES.md) | Open data used for realism and interoperability checks |
 | [docs/INTENDED_USE.md](docs/INTENDED_USE.md) | What a clinical version would be for, who uses it, what it does not do, and what must happen before real patients (draft) |
-| [docs/HAZARD_LOG.md](docs/HAZARD_LOG.md) | 18 hazards with the controls and tests that check them, and 11 open actions (draft, not yet reviewed by a clinical safety officer) |
+| [docs/HAZARD_LOG.md](docs/HAZARD_LOG.md) | 20 hazards with the controls and tests that check them, and 12 open actions (draft, not yet reviewed by a clinical safety officer) |
 | [docs/DATA_REQUEST.md](docs/DATA_REQUEST.md) | The data a hospital would be asked for, what each dataset answers, and how it is protected (draft) |
+| [docs/OBSERVATION_PROTOCOL.md](docs/OBSERVATION_PROTOCOL.md) | One month of paper observation of real referrals: what the CT team knew before arrival, and how long it had (draft, not started) |
+| [docs/USABILITY_TEST.md](docs/USABILITY_TEST.md) | Two rounds of tasks with CT staff by role, what is measured and the pass criteria (draft, not run) |
 
 ## 🚀 Quick start
 
@@ -325,6 +327,9 @@ deployment).
 | Digital Twin → *Measured benefit* | `GET /analytics/benefit` (stored 200-day study: smart vs a strong and a typical traditional department per scenario, 95% intervals, single days, prediction coverage, sensitivity) and `POST /analytics/benefit/run` (fresh seeds, `analytics:run`) |
 | Digital Twin → *Shadow Mode* | `POST /shadow/run` (live snapshot: current schedule vs. AI plan by strategy; full-day replay: traditional vs. smart) and `GET /shadow/results`; marked *Not committed*, active version shown unchanged |
 | AI Predictor → *Fit to your hospital* | opening hours and emergency targets (`GET`/`PUT /department/settings`, `department:settings`); each room's ED transport time, staff on site, injector priming, weight limit, ICU (`GET /machines`, `PUT /machines/{id}/settings`, `machines:write`); **Add a CT room** that works like its lane's reference room, and remove one that was never used (`POST /machines`, `DELETE /machines/{id}`, `department:settings`); **Tune predictions with your own room times**: a CSV of past room times without identifiers, checked on its later 30% (`POST /ai/calibration-import/preview`, `analytics:run`) and applied as the starting point of live recalibration (`/apply`, `DELETE /active`, `ai:train`) |
+| *Open case* (referral or emergency) → readiness card, timeline, audit | `GET /cases/{transfer\|emergency}/{id}` and `…/audit`; record what was reported with its source (`POST …/readiness/{key}/report`, `readiness:record`), check it against the original after arrival (`…/check`, `readiness:check`), acknowledge a risk or a difference and decide on imaging done elsewhere (`…/acknowledge`, `…/outside-imaging/decision`, `clinical:decide`, radiologist) |
+| Referral → *Send what we need* / *Paste reply* | `GET /transfers/{id}/message` (Thai text to copy into the hospitals' own channel; nothing is sent by the system), `POST …/message/sent`; `POST …/reply/preview` (fixed rules, saves nothing) and `POST …/reply` (only the ticked items, saved as reported by LINE) |
+| Live view → *Department rules* / *Referral measures* | per-pathway readiness rules, the IV request text and the idle sign-out time (`PUT /department/settings`, `department:settings`); `GET /analytics/referral-measures` (counts and minutes only, held back below five cases, `analytics:run`) |
 | AI Predictor → *Live operations models* | `POST /ai/predict/duration`, `GET /ai/forecast/emergencies`, `GET /analytics/process-mining`, `GET /ai/accuracy` (live P80/P90 coverage against the 80/90% targets and how the active model is calibrated) |
 
 Buttons a role may not use are disabled with an explanation; the server enforces the same RBAC
@@ -484,11 +489,17 @@ environment), `SMARTCT_DICOM_ENABLED` / `_PORT` / `_AE_TITLE` / `_ALLOWED_AETS` 
 
 ## ⚠️ Known limitations
 
-- Not ready for patients. The draft [hazard log](docs/HAZARD_LOG.md) leaves six hazards at a level a clinical
+- Not ready for patients. The draft [hazard log](docs/HAZARD_LOG.md) leaves seven hazards at a level a clinical
   safety officer would have to accept. Open gaps include: no escalation when an emergency routing waits for
-  approval, sign-out that does not revoke the session, fixed approver roles, no monitoring of how often
-  proposals are accepted unchanged, and an offline demo and simulated clock that a clinical build must
-  remove. No regulator has been asked whether it is a medical device ([INTENDED_USE.md](docs/INTENDED_USE.md)).
+  approval, fixed approver roles, no monitoring of how often proposals are accepted unchanged, a clinical build
+  that still runs a simulated clock, and no usability test with staff yet. No regulator has been asked whether it
+  is a medical device ([INTENDED_USE.md](docs/INTENDED_USE.md)).
+- The readiness card, the referral message and the reply reader assume no LINE, HOSxP, RIS or PACS interface and
+  no digitised referral documents: staff copy the message out and paste the reply in, and the original is checked
+  on paper at arrival. Whether the card answers a real gap is unmeasured until the observation month
+  ([OBSERVATION_PROTOCOL.md](docs/OBSERVATION_PROTOCOL.md)). The readiness rules shipped are examples until a
+  department saves its own. Facts entered at registration (the older readiness flags) are not on the card, and
+  the referral measures count only the card's items.
 - Synthetic data and a simulated clock throughout; models are trained and evaluated on synthetic data
   only. Emergency timing, mix and ages follow US emergency-department statistics (NHAMCS) and transfer
   routes follow OpenStreetMap road routing in one example region; neither is the deploying hospital's own
@@ -515,7 +526,7 @@ environment), `SMARTCT_DICOM_ENABLED` / `_PORT` / `_AE_TITLE` / `_ALLOWED_AETS` 
   that process change rather than the software (`docs/HOSPITAL_FIT.md`). Holding the room on the routine patient's
   P90 instead of its median was tested and dropped: no measurable emergency gain, 2–4 min more empty room per
   pre-alert. Which pathways wait for kidney function is
-  a demonstration protocol setting. Opening hours do not change the benefit study or the synthetic arrival windows,
+  the department's rule (the shipped defaults are examples). Opening hours do not change the benefit study or the synthetic arrival windows,
   and an added CT room is live everywhere but the benefit study, the Digital Twin, Shadow Mode's whole-day replay
   and the offline demo, which model the two reference rooms; a trained model predicts an added room as its lane's
   reference room. The room-time import has been

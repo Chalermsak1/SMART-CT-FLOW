@@ -63,9 +63,18 @@ export function EventLog({ events, t, subtitle }: { events: SimEvent[]; t: numbe
         {visible.length === 0 && <li className="py-8 text-center text-[13px] text-muted">No events for this filter yet.</li>}
         {visible.map((e, i) => (
           <li key={`${e.time}-${i}-${e.message}`} className={cn('flex items-start gap-3 rounded-lg px-2 py-1.5 text-[12.5px]', e.severity === 'critical' && 'bg-red-50/70')}>
-            <span className="num w-11 shrink-0 pt-px font-medium text-muted">{clock(e.time)}</span>
+            <span className="num w-11 shrink-0 pt-px font-medium text-muted" title={e.recordedTime !== undefined ? `Happened ${clock(e.time)} · Recorded ${clock(e.recordedTime)}` : `Happened ${clock(e.time)}`}>
+              {clock(e.time)}
+            </span>
             <span className={cn('mt-[6px] h-1.5 w-1.5 shrink-0 rounded-full', DOT[e.severity])} aria-hidden />
-            <span className={cn('min-w-0 flex-1 leading-snug', e.severity === 'critical' ? 'font-medium text-red-800' : 'text-ink-2')}>{e.message}</span>
+            <span className={cn('min-w-0 flex-1 leading-snug', e.severity === 'critical' ? 'font-medium text-red-800' : 'text-ink-2')}>
+              {e.message}
+              {e.recordedTime !== undefined && (
+                <span className="num ml-1.5 inline-block rounded bg-black/[0.04] px-1.5 py-px text-[10.5px] font-medium text-muted">
+                  recorded {clock(e.recordedTime)}
+                </span>
+              )}
+            </span>
             {e.machine && <span className="shrink-0 rounded-md bg-black/[0.04] px-1.5 py-px text-[10.5px] font-semibold text-muted">{e.machine}</span>}
           </li>
         ))}

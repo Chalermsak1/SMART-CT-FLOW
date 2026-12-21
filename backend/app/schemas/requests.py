@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
 Protocol = Literal["brain", "chest", "abdomen", "cta"]
 Mobility = Literal["ambulatory", "wheelchair", "stretcher", "icu"]
@@ -48,11 +49,12 @@ class PatientCreate(Strict):
     isolation: bool = False
     age_band: Literal["18-29", "30-39", "40-49", "50-59", "60-69", "70-79", "80+"] = "50-59"
     sex: Literal["F", "M", "O", "U"] = "U"  # female, male, other, unknown (FHIR administrative-gender)
-    weight_kg: float = Field(default=70.0, gt=0, lt=400)
+    # Unanswered questions stay None ("not known"); they are never defaulted to "No" or a typical weight.
+    weight_kg: float | None = Field(default=None, gt=0, lt=400)
     egfr: float | None = Field(default=None, ge=0, le=200)
-    egfr_recent: bool = False
-    contrast_allergy: bool = False
-    iv_in_situ: bool = False
+    egfr_recent: bool | None = None
+    contrast_allergy: bool | None = None
+    iv_in_situ: bool | None = None
     clinical_note: str | None = Field(default=None, max_length=300)
 
 
@@ -116,19 +118,23 @@ class RollbackRequest(Strict):
 
 
 class _Arrival(Strict):
-    """At the ED door now, or announced before arrival (pre-alert), with what is known of CT readiness."""
+    """At the ED door now, or announced before arrival (pre-alert), with what is known of CT readiness.
+
+    Each readiness field accepts True (confirmed done), False (confirmed not done) or None (not known yet —
+    planned conservatively as pending ED preparation until staff confirm it).
+    """
 
     eta_min: float | None = Field(default=None, gt=0, le=180, description="Pre-alert: expected arrival in minutes")
     source: EmergencySource | None = Field(default=None, description="ed (at the door), ems or referral (pre-alert)")
-    iv_in_situ: bool = True
-    contrast_screened: bool = True
-    egfr_available: bool = True
+    iv_in_situ: bool | None = True
+    contrast_screened: bool | None = True
+    egfr_available: bool | None = True
 
 
 class EmergencyCreate(_Arrival):
     emergency_type: EmergencyType
     mobility: Mobility = "stretcher"
-    weight_kg: float = Field(default=75.0, gt=0, lt=400)
+    weight_kg: float | None = Field(default=None, gt=0, lt=400)  # None: not known yet
     isolation: bool = False
     note: str | None = Field(default=None, max_length=200)
     force_machine: MachineId | None = None
@@ -153,11 +159,23 @@ class EmergencyStandDown(Strict):
     reason: str = Field(min_length=3, max_length=200)
 
 
+Pathway = Literal["stroke", "trauma", "pulmonary_embolism", "acute_abdomen", "referral_urgent", "referral_semi_urgent"]
+
+
+class ReadinessRuleIn(Strict):
+    await_egfr: StrictBool = Field(description="a contrast scan waits for a kidney-function result when none is known")
+    hold_until: Literal["reported", "checked"] = Field(
+        description="items count once reported, or only once checked against the original document")
+
+
 class DepartmentSettingsUpdate(Strict):
     opening_min: float | None = Field(default=None, ge=0, le=24 * 60)
     closing_min: float | None = Field(default=None, ge=0, le=24 * 60)
     door_to_ct_target_min: float | None = Field(default=None, gt=0, le=240)
     ct_within_target_min: float | None = Field(default=None, gt=0, le=240)
+    idle_signout_min: int | None = Field(default=None, ge=5, le=120, description="sign shared computers out after this idle time")
+    readiness_rules: dict[Pathway, ReadinessRuleIn] | None = Field(default=None, description="only the pathways to change")
+    iv_request_text: str | None = Field(default=None, max_length=120, description="'' clears it")
     expected_version: int | None = None
 
 
@@ -165,19 +183,72 @@ class EmergencyPreview(Strict):
     force_machine: MachineId | None = None
 
 
-class TransferCreate(Strict):
+AcceptanceChannel = Literal["phone", "teleconsult", "line", "moph_refer", "in_person", "other"]
+
+
+class _EventTiming(Strict):
+    """Separates when an operational event actually happened from when it was recorded in the system."""
+
+    happened_at: datetime | None = Field(default=None, description="ISO-8601 timestamp with timezone when the event occurred")
+    happened_at_minute: float | None = Field(
+        default=None, ge=0, le=24 * 60, description="Service-day minute (0..1440) when the event occurred"
+    )
+
+
+class TransferCreate(_EventTiming):
     referring_code: str = Field(pattern=r"^HOSP-[A-Z]$")
     protocol: Protocol
     contrast: bool = False
     mobility: Mobility = "stretcher"
     urgency: Literal["urgent", "semi_urgent"] = "semi_urgent"
     clinical_summary: str | None = Field(default=None, max_length=300)
-    weight_kg: float = Field(default=70.0, gt=0, lt=400)
-    iv_in_situ: bool = False
+    weight_kg: float | None = Field(default=None, gt=0, lt=400)
+    iv_in_situ: bool | None = None
     egfr: float | None = Field(default=None, ge=0, le=200)
-    egfr_recent: bool = True
+    egfr_recent: bool | None = None
     departure_in_min: float = Field(default=25.0, ge=0, le=600)
     pre_registered: bool = True
+
+
+class TransferAccept(_EventTiming):
+    accepting_physician: str = Field(
+        min_length=2, max_length=120, description="Name of the receiving-hospital physician who approved acceptance"
+    )
+    channel: AcceptanceChannel | None = "phone"
+    note: str | None = Field(default=None, max_length=200)
+
+    @field_validator("accepting_physician")
+    @classmethod
+    def _clean_physician(cls, v: str) -> str:
+        cleaned = v.strip()
+        if len(cleaned) < 2:
+            raise ValueError("accepting_physician must contain at least 2 non-whitespace characters")
+        return cleaned
+
+
+class TransferEventTime(_EventTiming):
+    note: str | None = Field(default=None, max_length=200)
+
+
+class TransferArrive(_EventTiming):
+    note: str | None = Field(default=None, max_length=200)
+
+
+class TransferEtaUpdate(_EventTiming):
+    eta_min: float = Field(gt=0, le=720, description="Expected arrival in minutes from now")
+    note: str | None = Field(default=None, max_length=200)
+
+
+class TransferCancel(_EventTiming):
+    reason: str = Field(min_length=3, max_length=200)
+
+    @field_validator("reason")
+    @classmethod
+    def _clean_reason(cls, v: str) -> str:
+        cleaned = v.strip()
+        if len(cleaned) < 3:
+            raise ValueError("reason must contain at least 3 non-whitespace characters")
+        return cleaned
 
 
 class MachineSourceUpdate(Strict):
@@ -313,3 +384,17 @@ class ResetRequest(Strict):
 
 class LaneAssistRequest(Strict):
     enabled: bool
+
+
+class MessageSent(_EventTiming):
+    channel: Literal["line", "phone", "radio", "paper", "moph_refer"]
+
+
+class ReplyText(Strict):
+    text: str = Field(min_length=1, max_length=4000)
+
+
+class ReplySave(ReplyText):
+    confirm: list[Literal["prev_contrast_reaction", "kidney_risk", "egfr", "iv_line", "weight", "outside_imaging"]] = \
+        Field(default_factory=list, max_length=6)
+    departed_confirmed: bool = False

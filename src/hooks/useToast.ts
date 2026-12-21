@@ -7,6 +7,10 @@ export interface ToastItem {
   tone: ToastTone;
   title: string;
   message?: string;
+  dedupKey?: string;
+  count?: number;
+  /** True for server-pushed alerts; user-action confirmations are never evicted by background alerts. */
+  background?: boolean;
 }
 
 export interface ToastApi {

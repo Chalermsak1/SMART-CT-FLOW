@@ -137,7 +137,7 @@ def _last_status_change(tr: TransferCase) -> datetime:
 def observations(p: Patient, when: datetime | None = None) -> list[dict]:
     when_s = _iso(when or utcnow())
     subj = {"reference": f"Patient/{fhir_id('px', p.pseudo_id[3:])}"}
-    out = [{
+    out = [] if p.weight_kg is None else [{  # a weight nobody recorded is left out, never sent as a guess
         "resourceType": "Observation", "id": fhir_id("obs-wt", p.pseudo_id[3:]), "status": "final",
         "category": [{"coding": [{"system": "http://terminology.hl7.org/CodeSystem/observation-category", "code": "vital-signs"}]}],
         "code": {"coding": [{"system": "http://loinc.org", "code": LOINC_WEIGHT, "display": "Body weight"}]},

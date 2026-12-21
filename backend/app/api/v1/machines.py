@@ -6,7 +6,9 @@ from fastapi import APIRouter, Depends, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from app.api.deps import IdempotencyKey, can_read_clinical, ops_write, require
+from app.api.deps import (
+    IdempotencyKey, can_read_clinical, ops_write, referring_hospital_id, require, require_department_staff,
+)
 from app.core import catalog as C
 from app.core.errors import Conflict, NotFound
 from app.core.permissions import Perm
@@ -41,7 +43,8 @@ def machine_dict(m: CTMachine, now) -> dict:  # noqa: ANN001
 
 
 @router.get("/machines", tags=["machines"])
-def list_machines(db: Session = Depends(get_db), _: User = Depends(require(Perm.READ_OPERATIONS))) -> list[dict]:
+def list_machines(db: Session = Depends(get_db), user: User = Depends(require(Perm.READ_OPERATIONS))) -> list[dict]:
+    require_department_staff(user)
     now = sim_now(db)
     return [machine_dict(m, now) for m in db.scalars(select(CTMachine).options(selectinload(CTMachine.capabilities))
                                                      .order_by(CTMachine.id)).all()]
@@ -70,7 +73,8 @@ def remove_machine(machine_id: str, db: Session = Depends(get_db),
 
 
 @router.get("/machines/{machine_id}", tags=["machines"])
-def get_machine(machine_id: str, db: Session = Depends(get_db), _: User = Depends(require(Perm.READ_OPERATIONS))) -> dict:
+def get_machine(machine_id: str, db: Session = Depends(get_db), user: User = Depends(require(Perm.READ_OPERATIONS))) -> dict:
+    require_department_staff(user)
     m = db.get(CTMachine, machine_id)
     if m is None:
         raise NotFound("machine not found")
@@ -160,6 +164,7 @@ def update_capability(machine_id: str, body: CapabilityUpdate, db: Session = Dep
 
 @router.get("/queue", tags=["queue"])
 def get_queue(db: Session = Depends(get_db), user: User = Depends(require(Perm.READ_OPERATIONS))) -> dict:
+    require_department_staff(user)
     now = sim_now(db)
     snap = snapshot(db, now, events_limit=0, project=False, clinical=can_read_clinical(user))
     return {"clock": snap["clock"], "schedule": snap["schedule"], "queue": snap["queue"],
@@ -169,7 +174,8 @@ def get_queue(db: Session = Depends(get_db), user: User = Depends(require(Perm.R
 
 @router.get("/queue/snapshot", tags=["queue"], summary="Complete live operations state (machines, queue, prep, transfers, KPIs, events)")
 def get_snapshot(db: Session = Depends(get_db), user: User = Depends(require(Perm.READ_OPERATIONS))) -> dict:
-    return snapshot(db, sim_now(db), project=False, clinical=can_read_clinical(user))
+    return snapshot(db, sim_now(db), project=False, clinical=can_read_clinical(user),
+                    referring_hospital_id=referring_hospital_id(user))
 
 
 @router.put("/queue/lane-assist", tags=["queue"], summary="Enable/disable dynamic lane assist (routine patients only)")

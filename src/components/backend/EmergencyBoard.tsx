@@ -1,13 +1,15 @@
-import { Ambulance, CircleCheck, CircleDashed, CircleMinus, DoorOpen, Hospital, Loader, Siren, Target } from 'lucide-react';
+import { Ambulance, CircleCheck, CircleDashed, CircleMinus, DoorOpen, FileText, Hospital, Loader, Siren, Target } from 'lucide-react';
 import { useState } from 'react';
 import { ApiError, api } from '../../api/client';
 import type { EmergencySnapshot, EmergencyTargets, ReadinessItem, ReadinessState, Snapshot } from '../../api/types';
 import { useBackend } from '../../hooks/useBackend';
 import { useToast } from '../../hooks/useToast';
+import { useT } from '../../i18n';
 import { EMERGENCY_LABEL } from '../../lib/backendView';
 import { clock, cn, fixed } from '../../lib/format';
 import { Badge, Button, Card, CardHeader } from '../layout/primitives';
 import type { Tone } from '../layout/primitives';
+import { useCase } from './caseContext';
 
 const errText = (e: unknown) => (e instanceof ApiError ? e.message : 'Unexpected error');
 /** Lower-case a label mid-sentence, keeping acronyms ("IV line") intact. */
@@ -52,23 +54,25 @@ export function ReadinessList({
   canWaive?: boolean;
   busy?: boolean;
 }) {
+  const { t: T } = useT();
   return (
     <ul className={cn('grid gap-1.5 sm:grid-cols-2', className)}>
       {items.map((i) => {
         const st = STATE[i.state];
         const Icon = st.icon;
         const open = OPEN.includes(i.state) && i.kind !== 'team_briefed';
+        const unconfirmed = i.state === 'pending' && !!i.note && i.note.toLowerCase().includes('not yet confirmed');
         return (
           <li key={i.kind} className="flex min-h-8 items-center gap-2 rounded-lg bg-white px-2.5 py-1.5 text-[12px] ring-1 ring-inset ring-black/[0.05]" title={i.note ?? undefined}>
             <Icon className={cn('h-3.5 w-3.5 shrink-0', st.tone, i.state === 'in_progress' && 'animate-spin')} aria-hidden />
             <span className="min-w-0 flex-1 truncate text-ink-2">{i.label}</span>
             <span className={cn('num shrink-0 font-semibold', st.tone)}>
-              {st.text}
+              {unconfirmed ? 'Pending · not confirmed' : st.text}
               {i.est_min != null && OPEN.includes(i.state) ? ` · ~${fixed(i.est_min, 0)} min` : ''}
             </span>
             {open && onAction && canReport && (
               <Button size="sm" variant="secondary" disabled={busy} onClick={() => onAction(i, 'done')} ariaLabel={`Report ${i.label} done`}>
-                Done
+                {T('eb.done')}
               </Button>
             )}
             {open && onAction && canWaive && i.can_waive && (
@@ -118,14 +122,15 @@ export function TargetStrip({ t }: { t: EmergencyTargets }) {
 }
 
 function SourceBadge({ e }: { e: EmergencySnapshot }) {
-  if (!e.prealert) return <Badge icon={DoorOpen}>ED door</Badge>;
+  const { t: T } = useT();
+  if (!e.prealert) return <Badge icon={DoorOpen}>{T('eb.edDoor')}</Badge>;
   return e.source === 'referral' ? (
     <Badge tone="teal" icon={Hospital}>
-      Pre-alert · referral
+      {T('eb.preReferral')}
     </Badge>
   ) : (
     <Badge tone="teal" icon={Ambulance}>
-      Pre-alert · ambulance
+      {T('eb.preAmbulance')}
     </Badge>
   );
 }
@@ -134,6 +139,8 @@ type Pending = { kind: 'waive'; item: ReadinessItem } | { kind: 'stand_down' } |
 
 function EmergencyRow({ e, t, target }: { e: EmergencySnapshot; t: number; target: number }) {
   const be = useBackend();
+  const caseApi = useCase();
+  const { t: T } = useT();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const [ask, setAsk] = useState<Pending>(null);
@@ -209,12 +216,19 @@ function EmergencyRow({ e, t, target }: { e: EmergencySnapshot; t: number; targe
         )}
       </div>
       {active && e.readiness && e.contrast !== false && <ReadinessList items={e.readiness} className="mt-2" onAction={onAction} canReport={canReport} canWaive={canWaive} busy={busy} />}
+      {caseApi && be.can('clinical:read') && (
+        <div className="mt-2">
+          <Button size="sm" variant="ghost" icon={FileText} ariaLabel={T('case.openNamed', { code: e.code })} onClick={() => caseApi.openCase('emergency', e.id)}>
+            {T('case.open')}
+          </Button>
+        </div>
+      )}
       {active && canCreate && !ask && (
         <div className="mt-2 flex flex-wrap gap-2">
           {notArrived && (
             <>
               <Button size="sm" variant="secondary" icon={DoorOpen} disabled={busy} onClick={() => void run('Arrival', () => api.emergencyArrived(e.id), `${e.code} arrived — door-to-CT clock started`)}>
-                Arrived
+                {T('eb.arrived')}
               </Button>
               <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run('ETA update', () => api.emergencyEta(e.id, Math.max(1, eta) + 5), `${e.code} expected 5 min later`)}>
                 ETA +5 min
@@ -241,10 +255,10 @@ function EmergencyRow({ e, t, target }: { e: EmergencySnapshot; t: number; targe
             />
           </label>
           <Button size="sm" variant={ask.kind === 'waive' ? 'secondary' : 'danger'} disabled={busy || reason.trim().length < 3} onClick={confirm}>
-            {ask.kind === 'waive' ? 'Waive' : 'Stand down'}
+            {ask.kind === 'waive' ? T('eb.waive') : T('eb.standDown')}
           </Button>
           <Button size="sm" variant="ghost" disabled={busy} onClick={() => (setAsk(null), setReason(''))}>
-            Cancel
+            {T('common.cancel')}
           </Button>
         </div>
       )}
@@ -253,6 +267,7 @@ function EmergencyRow({ e, t, target }: { e: EmergencySnapshot; t: number; targe
 }
 
 export function EmergencyBoard({ snap, t }: { snap: Snapshot; t: number }) {
+  const { t: T } = useT();
   const targets = snap.kpis.targets;
   const target = targets?.door_to_ct_target_min ?? 25;
   const ems = snap.emergencies;
@@ -265,18 +280,18 @@ export function EmergencyBoard({ snap, t }: { snap: Snapshot; t: number }) {
         tone="danger"
         title="Emergency board"
         thai="ผู้ป่วยฉุกเฉินและเป้าหมาย"
-        subtitle="Pre-alerts, CT readiness and today's targets. A room is held only after a radiologist or chief radiographer approves the routing."
+        subtitle={T('eb.subtitle')}
       />
       {targets && <TargetStrip t={targets} />}
       <ul className="mt-3 space-y-2">
-        {live.length === 0 && <li className="rounded-xl bg-canvas px-3 py-4 text-center text-[12.5px] text-muted">No emergency announced or waiting. Use Inject Emergency → Pre-alert to announce an incoming patient.</li>}
+        {live.length === 0 && <li className="rounded-xl bg-canvas px-3 py-4 text-center text-[12.5px] text-muted">{T('eb.none')}</li>}
         {live.map((e) => (
           <EmergencyRow key={e.id} e={e} t={t} target={target} />
         ))}
       </ul>
       {done.length > 0 && (
         <>
-          <div className="mt-3 eyebrow">Earlier today</div>
+          <div className="mt-3 eyebrow">{T('eb.earlier')}</div>
           <ul className="mt-1.5 space-y-1">
             {done.map((e) => (
               <li key={e.id} className="num flex flex-wrap items-center gap-2 rounded-lg px-2 py-1 text-[12px] odd:bg-canvas/70">

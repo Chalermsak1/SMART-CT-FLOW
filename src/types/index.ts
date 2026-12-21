@@ -283,6 +283,7 @@ export type SimEventType =
 
 export interface SimEvent {
   time: number;
+  recordedTime?: number;
   type: SimEventType;
   severity: 'info' | 'success' | 'warning' | 'critical';
   message: string;

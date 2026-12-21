@@ -68,4 +68,38 @@ describe('request: browser session', () => {
     expect(calls[0].init.method).toBe('POST');
     expect(auth.csrf).toBeNull();
   });
+
+  it('signing in waits for a sign-out still on its way, so the sign-out cannot revoke the new session', async () => {
+    let finishLogout: (r: Response) => void = () => {};
+    const order: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) => {
+        order.push(String(url).replace(/.*\/auth\//, ''));
+        if (String(url).endsWith('/auth/logout')) return new Promise<Response>((res) => (finishLogout = res));
+        return Promise.resolve(reply(200, { token_type: 'cookie', csrf_token: 'csrf-5', expires_in: 60, user: { username: 'nurse' } }));
+      }),
+    );
+    void api.logout();
+    const signingIn = api.login('nurse', 'pw-123456');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(order).toEqual(['logout']);
+    finishLogout(new Response(null, { status: 204 }));
+    await signingIn;
+    expect(order).toEqual(['logout', 'login']);
+    expect(auth.csrf).toBe('csrf-5');
+  });
+
+  it('a failed sign-out does not block the next sign-in', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) =>
+        String(url).endsWith('/auth/logout')
+          ? Promise.reject(new TypeError('network down'))
+          : Promise.resolve(reply(200, { token_type: 'cookie', csrf_token: 'csrf-6', expires_in: 60, user: { username: 'nurse' } })),
+      ),
+    );
+    await expect(api.logout()).rejects.toThrow();
+    await expect(api.login('nurse', 'pw-123456')).resolves.toMatchObject({ csrf_token: 'csrf-6' });
+  });
 });

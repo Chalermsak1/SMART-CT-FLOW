@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.core import catalog as C
 from app.core.errors import Conflict, NotFound, SafetyViolation, ValidationFailed
-from app.core.timeutil import clock
+from app.core.timeutil import clock, to_local_iso
 from app.models import (
     EmergencyCase,
     ExaminationOrder,
@@ -40,6 +40,12 @@ from app.simulation.synthetic import sample_truth
 READINESS_KINDS = ("screening", "lab_egfr", "iv_cannulation")
 READINESS_LABEL = {"screening": "Contrast safety screen", "lab_egfr": "Kidney function (eGFR)",
                    "iv_cannulation": "IV line", "team_briefed": "CT team briefed"}
+CASE_TYPE_LABEL = {
+    "both_idle": "both CT rooms free",
+    "case1": "one CT room frees up sooner",
+    "case2": "both CT rooms busy with similar time left",
+    "single": "only one CT room compatible",
+}
 ACTIVE = ("received", "proposed", "approved", "rejected")
 
 
@@ -52,7 +58,6 @@ ETA_MAX_MIN = 180.0
 def readiness(case: EmergencyCase, ex: ExaminationOrder) -> list[dict]:
     """The CT-readiness checklist: per item ready / pending / in progress / done / waived / not awaited / not needed."""
     tasks = {t.kind: t for t in ex.prep_tasks}
-    prof = C.EMERGENCY_PROFILES[case.emergency_type]
     items = []
     for kind in READINESS_KINDS:
         task = tasks.get(kind)
@@ -61,7 +66,9 @@ def readiness(case: EmergencyCase, ex: ExaminationOrder) -> list[dict]:
             state = "not_needed"
         elif task is not None:
             state = task.status
-        elif kind == "lab_egfr" and not ex.patient.egfr_recent and not prof["await_egfr"]:
+        elif kind == "lab_egfr" and not ex.patient.egfr_recent:
+            # No task and no result: the department's rule when this patient was registered did not wait for one.
+            # Read from the case, not today's rule, so a later rule change never turns this into "ready".
             state, note = "not_awaited", "this pathway does not wait for a result (department protocol)"
         else:
             state, note = "ready", "reported at registration"
@@ -125,10 +132,10 @@ def eta_error_min(exam_id: int, eta_min: float) -> float:
 
 
 def create_emergency(db: Session, *, user: User, emergency_type: str, now: SimNow, door_minute: float | None = None,
-                     mobility: str = "stretcher", weight_kg: float = 75.0, isolation: bool = False,
+                     mobility: str = "stretcher", weight_kg: float | None = None, isolation: bool = False,
                      note: str | None = None, force_machine: str | None = None, eta_min: float | None = None,
-                     source: str | None = None, iv_in_situ: bool = True, contrast_screened: bool = True,
-                     egfr_available: bool = True) -> tuple[EmergencyCase, SchedulePlan]:
+                     source: str | None = None, iv_in_situ: bool | None = True, contrast_screened: bool | None = True,
+                     egfr_available: bool | None = True) -> tuple[EmergencyCase, SchedulePlan]:
     if emergency_type not in C.EMERGENCY_PROFILES:
         raise ValidationFailed(f"unknown emergency type {emergency_type}")
     prof = C.EMERGENCY_PROFILES[emergency_type]
@@ -146,6 +153,9 @@ def create_emergency(db: Session, *, user: User, emergency_type: str, now: SimNo
     receiving = db.scalars(select(Hospital).where(Hospital.role == "receiving")).first()
     if receiving is None:
         raise Conflict("receiving hospital not configured")
+    # None ("not known yet") is treated conservatively as not confirmed ready so unverified checks are never
+    # recorded as done.
+    screen_ready = contrast_screened is True
     patient = create_patient(db, hospital_id=receiving.id, category="ER", mobility=mobility, isolation=isolation,
                              weight_kg=weight_kg, egfr=None, egfr_recent=egfr_available, iv_in_situ=iv_in_situ,
                              clinical_note=(note or prof["label"]) + " (synthetic)")
@@ -154,7 +164,12 @@ def create_emergency(db: Session, *, user: User, emergency_type: str, now: SimNo
                        is_emergency=True, priority_set_by=user.id,
                        priority_reason=f"STAT — emergency triage by {user.role.replace('_', ' ')}",
                        expected_arrival_at=now.at(door) if prealert else None,
-                       contrast_screened=contrast_screened, await_egfr=prof["await_egfr"])
+                       contrast_screened=screen_ready,
+                       await_egfr=D.readiness_rule(db, emergency_type)["await_egfr"])
+    reported = {"iv_cannulation": iv_in_situ, "screening": contrast_screened, "lab_egfr": egfr_available}
+    for task in exam.prep_tasks:
+        if task.kind in reported:
+            task.note = "not yet confirmed at registration" if reported[task.kind] is None else "reported not done at registration"
     if not prealert:
         exam.arrived_at = now.at(door)
     rng = np.random.default_rng(10_000 + exam.id)
@@ -184,7 +199,10 @@ def create_emergency(db: Session, *, user: User, emergency_type: str, now: SimNo
               category="emergency", exam_id=exam.id, message=msg, payload={"case_id": case.id, "prealert": prealert})
     audit(db, user=user, action="emergency.create", entity_type="emergency_case", entity_id=case.id,
           detail={"type": emergency_type, "door": clock(door), "priority": 1, "source": source, "prealert": prealert,
-                  "pending_readiness": [t.kind for t in exam.prep_tasks if t.kind in READINESS_KINDS]})
+                  "readiness_reported": {"iv_in_situ": iv_in_situ, "contrast_screened": contrast_screened,
+                                         "egfr_available": egfr_available},
+                  "pending_readiness": [t.kind for t in exam.prep_tasks if t.kind in READINESS_KINDS],
+                  "recorded_at": to_local_iso(now.utc)})
     plan = preview(db, case=case, user=user, now=now, force_machine=force_machine)
     return case, plan
 
@@ -217,7 +235,7 @@ def mark_arrived(db: Session, case: EmergencyCase, *, now: SimNow, at: float, us
               payload={"case_id": case.id, "eta_error_min": round(diff, 2)})
     if user is not None:
         audit(db, user=user, action="emergency.arrived", entity_type="emergency_case", entity_id=case.id,
-              detail={"at": clock(at), "eta_error_min": round(diff, 2)})
+              detail={"at": clock(at), "eta_error_min": round(diff, 2), "recorded_at": to_local_iso(now.utc)})
     emit(db, {"type": "emergency.arrived", "data": {"id": case.id, "code": case.code}})
 
 
@@ -235,7 +253,7 @@ def update_eta(db: Session, case: EmergencyCase, *, eta_min: float, now: SimNow,
               message=f"{case.code} expected arrival {clock(old)} → {clock(door)} ({door - old:+.0f} min)",
               payload={"case_id": case.id, "old": round(old, 2), "new": round(door, 2)})
     audit(db, user=user, action="emergency.eta", entity_type="emergency_case", entity_id=case.id,
-          detail={"old": clock(old), "new": clock(door)})
+          detail={"old": clock(old), "new": clock(door), "recorded_at": to_local_iso(now.utc)})
     _repreview_if_open(db, case, user, now)
     emit(db, {"type": "emergency.updated", "data": {"id": case.id, "code": case.code}})
 
@@ -271,7 +289,7 @@ def update_readiness(db: Session, case: EmergencyCase, *, kind: str, action: str
                       + (f" — {task.note}" if task.note and action == "waive" else ""),
               payload={"case_id": case.id, "kind": kind, "action": action})
     audit(db, user=user, action=f"emergency.readiness.{action}", entity_type="emergency_case", entity_id=case.id,
-          detail={"item": kind, "note": task.note})
+          detail={"item": kind, "note": task.note, "recorded_at": to_local_iso(now.utc)})
     _repreview_if_open(db, case, user, now)
     emit(db, {"type": "emergency.updated", "data": {"id": case.id, "code": case.code}})
     return task
@@ -301,7 +319,7 @@ def stand_down(db: Session, case: EmergencyCase, *, reason: str, now: SimNow, us
               machine_id=room, message=f"{case.code} stood down by {user.role.replace('_', ' ')}: {case.stand_down_reason}",
               payload={"case_id": case.id})
     audit(db, user=user, action="emergency.stand_down", entity_type="emergency_case", entity_id=case.id,
-          detail={"reason": case.stand_down_reason})
+          detail={"reason": case.stand_down_reason, "recorded_at": to_local_iso(now.utc)})
     emit(db, {"type": "emergency.updated", "data": {"id": case.id, "code": case.code}})
 
 
@@ -354,11 +372,11 @@ def preview(db: Session, *, case: EmergencyCase, user: User | None, now: SimNow,
     opt_d2ct = placement.scan_start - door
     chosen = next((o for o in analysis.options if o.machine_id == placement.machine_id), None)
     if placement.machine_id != analysis.recommended_machine and not force_machine:
-        a["rationale"].append(f"optimizer (CP-SAT, whole queue) chose {placement.machine_id}: door-to-CT {opt_d2ct:.1f} min "
-                              f"vs analysis pick {analysis.recommended_machine}")
+        a["rationale"].append(f"whole-queue planner chose {placement.machine_id}: door-to-CT {opt_d2ct:.1f} min "
+                              f"vs room comparison pick {analysis.recommended_machine}")
     elif chosen is not None and abs(opt_d2ct - chosen.door_to_ct_p50) > 2.0:
-        a["rationale"].append(f"optimizer (CP-SAT, whole queue) places it at {clock(placement.start)} on {placement.machine_id}: "
-                              f"door-to-CT {opt_d2ct:.1f} min (analysis P50 {chosen.door_to_ct_p50:.1f})")
+        a["rationale"].append(f"whole-queue planner places it at {clock(placement.start)} on {placement.machine_id}: "
+                              f"door-to-CT {opt_d2ct:.1f} min (initial estimate {chosen.door_to_ct_p50:.1f} min)")
     a["optimizer_machine"] = placement.machine_id
     a["optimizer_room_in"] = round(placement.start, 2)
     a["optimizer_scan_start"] = round(placement.scan_start, 2)
@@ -368,17 +386,18 @@ def preview(db: Session, *, case: EmergencyCase, user: User | None, now: SimNow,
     case.recommended_machine_id = placement.machine_id
     case.predicted_door_to_ct = round(placement.scan_start - door, 2)
     case.analysis = a
+    case_label = CASE_TYPE_LABEL.get(analysis.case_type, "routing comparison")
     notify(db, kind="emergency.awaiting_approval", audience="staff", severity="critical",
            title=f"{case.code} {label}: approve routing to {placement.machine_id}",
-           body=(f"Door-to-CT estimate {case.predicted_door_to_ct:.1f} min ({analysis.case_type.replace('case', 'Case ')}). "
+           body=(f"Door-to-CT estimate {case.predicted_door_to_ct:.1f} min ({case_label}). "
                  f"{plan.changes.get('affected_count', 0)} queued patients re-timed, avg delay "
                  f"{plan.changes.get('avg_delay_min', 0):.1f} min. Human approval required."),
            dedup_key=f"em-approve:{case.id}:{plan.id}", sim_at=now.utc, exam_id=case.exam_id,
            payload={"plan_id": plan.id, "case_id": case.id})
     log_event(db, day=now.day, sim_at=now.utc, kind="emergency.proposed", category="emergency",
               machine_id=placement.machine_id, exam_id=case.exam_id,
-              message=(f"{case.code}: {analysis.case_type.replace('case', 'Case ')} — optimizer proposes "
-                       f"{placement.machine_id}, door-to-CT {case.predicted_door_to_ct:.1f} min (awaiting approval)"),
+              message=(f"{case.code}: {case_label} — proposed for {placement.machine_id}, "
+                       f"door-to-CT {case.predicted_door_to_ct:.1f} min (awaiting approval)"),
               payload={"plan_id": plan.id})
     emit(db, {"type": "emergency.proposed", "data": emergency_dict(case, now)})
     return plan

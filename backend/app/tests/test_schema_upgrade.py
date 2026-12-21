@@ -74,6 +74,34 @@ def test_head_constant_matches_the_migration_scripts():
     assert ScriptDirectory(str(SCRIPTS)).get_heads() == [HEAD]
 
 
+def test_existing_patient_answers_survive_the_not_known_upgrade(tmp_path):
+    """0007 makes weight and the yes/no answers nullable ('not known') without turning stored answers into NULL."""
+    from sqlalchemy.exc import IntegrityError
+
+    from alembic import command
+    from app.database.migrate import alembic_config
+    from app.database.session import _make_engine
+
+    eng = _make_engine(f"sqlite:///{tmp_path / 'p.db'}")
+    with eng.begin() as conn:
+        command.upgrade(alembic_config(conn), "0006_referral_p0")
+        conn.execute(text("insert into hospitals (id,code,name,role,map_x,map_y,created_at,updated_at) values (1,'HOSP-B','B','receiving',0,0,'2026-01-01','2026-01-01')"))
+        conn.execute(text(
+            "insert into patients (id,pseudo_id,hospital_id,category,mobility,isolation,age_band,sex,weight_kg,"
+            "egfr_recent,contrast_allergy,iv_in_situ,synthetic,created_at,updated_at) values "
+            "(1,'PX-OLD1',1,'OPD','ambulatory',0,'50-59','F',70,1,0,0,1,'2026-01-01','2026-01-01')"))
+    upgrade_schema(eng)
+    assert _version(eng) == HEAD
+    cols = {c["name"]: c for c in inspect(eng).get_columns("patients")}
+    assert all(cols[k]["nullable"] for k in ("weight_kg", "egfr_recent", "contrast_allergy", "iv_in_situ"))
+    with eng.connect() as c:
+        assert c.execute(text("select weight_kg, egfr_recent, contrast_allergy, iv_in_situ from patients")).one() == (70, 1, 0, 0)
+    with pytest.raises(IntegrityError), eng.begin() as conn:  # the weight range check is kept
+        conn.execute(text("update patients set weight_kg = 500 where id = 1"))
+    with eng.begin() as conn:  # and 'not known' is now allowed
+        conn.execute(text("update patients set weight_kg = null, contrast_allergy = null where id = 1"))
+
+
 # The PostgreSQL test runs only when SMARTCT_TEST_POSTGRES_URL points at a disposable, empty database (a throwaway
 # container): it drops and recreates the public schema.
 PG_URL = os.environ.get("SMARTCT_TEST_POSTGRES_URL")
@@ -111,4 +139,29 @@ def test_migrations_on_an_empty_postgres_create_the_circular_foreign_keys():
         assert conn.execute(text("select active_plan_id from schedule_heads")).scalar_one() is None
     with eng.begin() as conn:
         command.check(alembic_config(conn))  # models and migrated schema agree
+    eng.dispose()
+
+
+@pytest.mark.skipif(not PG_URL, reason="set SMARTCT_TEST_POSTGRES_URL to a disposable PostgreSQL database")
+def test_audit_log_is_append_only_on_postgres_whether_migrated_or_created():
+    # Both ways a database is built install the trigger (it once failed on both: psycopg read the '%' in the
+    # trigger's message as a query placeholder, so no PostgreSQL database could be built at all).
+    import app.models  # noqa: F401
+    from alembic import command
+    from app.database.base import Base
+    from app.database.migrate import alembic_config
+
+    eng = create_engine(PG_URL)
+    for build in ("migrations", "create_all"):
+        with eng.begin() as conn:
+            conn.execute(text("drop schema public cascade"))
+            conn.execute(text("create schema public"))
+        with eng.begin() as conn:
+            if build == "migrations":
+                command.upgrade(alembic_config(conn), "head")
+            else:
+                Base.metadata.create_all(conn)
+        for stmt in ("update audit_logs set action = 'changed'", "delete from audit_logs", "truncate audit_logs"):
+            with pytest.raises(Exception, match="append-only"), eng.begin() as conn:
+                conn.execute(text(stmt))
     eng.dispose()

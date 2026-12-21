@@ -7,9 +7,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
-from app.api.deps import PageParams, can_read_clinical, ops_write, page, require
+from app.api.deps import PageParams, can_read_clinical, ops_write, page, referring_hospital_id, require
 from app.core import catalog as C
-from app.core.errors import Conflict, NotFound, SafetyViolation, StaleSchedule
+from app.core.errors import Conflict, Forbidden, NotFound, SafetyViolation, StaleSchedule
 from app.core.permissions import Perm
 from app.core.timeutil import to_local_iso
 from app.database.session import get_db
@@ -63,6 +63,9 @@ def exam_dict(e: ExaminationOrder, now, clinical: bool, detail: bool = False) ->
 def list_patients(params: PageParams = Depends(), category: str | None = None, q: str | None = None,
                   db: Session = Depends(get_db), user: User = Depends(require(Perm.READ_OPERATIONS))) -> dict:
     stmt = select(Patient)
+    ref_hosp_id = referring_hospital_id(user)
+    if ref_hosp_id is not None:
+        stmt = stmt.where(Patient.hospital_id == ref_hosp_id)
     if category:
         stmt = stmt.where(Patient.category == category)
     if q:
@@ -77,6 +80,9 @@ def get_patient(patient_id: int, db: Session = Depends(get_db), user: User = Dep
     p = db.get(Patient, patient_id)
     if p is None:
         raise NotFound("patient not found")
+    ref_hosp_id = referring_hospital_id(user)
+    if ref_hosp_id is not None and p.hospital_id != ref_hosp_id:
+        raise Forbidden("You may only view patients from your own hospital's referrals")
     clinical = can_read_clinical(user)
     if clinical:
         audit(db, user=user, action="patient.view_clinical", entity_type="patient", entity_id=p.id)
@@ -87,8 +93,9 @@ def get_patient(patient_id: int, db: Session = Depends(get_db), user: User = Dep
 @router.post("/patients", tags=["patients"], status_code=201)
 def create_patient_ep(body: PatientCreate, db: Session = Depends(get_db),
                       user: User = Depends(require(Perm.MANAGE_PATIENTS))) -> dict:
-    h = db.scalars(select(Hospital).where(Hospital.role == "receiving")).first()
-    p = create_patient(db, hospital_id=h.id, **body.model_dump())
+    ref_hosp_id = referring_hospital_id(user)
+    hosp_id = ref_hosp_id if ref_hosp_id is not None else db.scalars(select(Hospital).where(Hospital.role == "receiving")).first().id
+    p = create_patient(db, hospital_id=hosp_id, **body.model_dump())
     audit(db, user=user, action="patient.create", entity_type="patient", entity_id=p.id, detail={"category": p.category})
     db.commit()
     return patient_dict(p, True)
@@ -100,6 +107,9 @@ def update_patient(patient_id: int, body: PatientUpdate, db: Session = Depends(g
     p = db.get(Patient, patient_id)
     if p is None:
         raise NotFound("patient not found")
+    ref_hosp_id = referring_hospital_id(user)
+    if ref_hosp_id is not None and p.hospital_id != ref_hosp_id:
+        raise Forbidden("You may only update patients from your own hospital's referrals")
     changes = body.model_dump(exclude_none=True)
     for k, v in changes.items():
         setattr(p, k, v)
@@ -113,6 +123,9 @@ def delete_patient(patient_id: int, db: Session = Depends(get_db), user: User = 
     p = db.get(Patient, patient_id)
     if p is None:
         raise NotFound("patient not found")
+    ref_hosp_id = referring_hospital_id(user)
+    if ref_hosp_id is not None and p.hospital_id != ref_hosp_id:
+        raise Forbidden("You may only delete patients from your own hospital's referrals")
     if db.scalars(select(ExaminationOrder.id).where(ExaminationOrder.patient_id == p.id)).first() is not None:
         raise Conflict("patient has examination orders; cancel them instead of deleting the patient")
     db.delete(p)
@@ -127,6 +140,9 @@ def list_exams(params: PageParams = Depends(), status: str | None = None, machin
                user: User = Depends(require(Perm.READ_OPERATIONS))) -> dict:
     now = sim_now(db)
     stmt = select(ExaminationOrder).where(ExaminationOrder.service_day == now.day)
+    ref_hosp_id = referring_hospital_id(user)
+    if ref_hosp_id is not None:
+        stmt = stmt.join(Patient, Patient.id == ExaminationOrder.patient_id).where(Patient.hospital_id == ref_hosp_id)
     if status:
         stmt = stmt.where(ExaminationOrder.status.in_(status.split(",")))
     if machine_id:
@@ -146,6 +162,9 @@ def get_exam(exam_id: int, db: Session = Depends(get_db), user: User = Depends(r
     e = db.get(ExaminationOrder, exam_id)
     if e is None:
         raise NotFound("examination not found")
+    ref_hosp_id = referring_hospital_id(user)
+    if ref_hosp_id is not None and e.patient.hospital_id != ref_hosp_id:
+        raise Forbidden("You may only view examinations for your own hospital's referrals")
     now = sim_now(db)
     d = exam_dict(e, now, can_read_clinical(user), detail=True)
     sess = db.scalars(select(ScanSession).where(ScanSession.exam_id == e.id)).first()
@@ -174,10 +193,10 @@ def create_exam_ep(body: ExamCreate, db: Session = Depends(get_db), user: User =
             raise NotFound("patient not found")
         if p.category == "ER":
             raise Conflict("ER patients are registered through /emergencies")
-        priority = 2 if p.category in ("ICU", "TRANSFER") else 3
-        ex = create_exam(db, patient=p, protocol=body.protocol, contrast=body.contrast, priority=priority, day=now.day,
-                         status="scheduled", requested_at=now.utc, priority_set_by=user.id,
-                         priority_reason="Default priority for category; adjust via /priority (authorised staff)")
+        # Clinical priority is never assigned automatically from patient category or referral metadata;
+        # only authorised clinical staff (Perm.SET_PRIORITY) may elevate priority via PUT /examinations/{id}/priority.
+        ex = create_exam(db, patient=p, protocol=body.protocol, contrast=body.contrast, priority=3, day=now.day,
+                         status="scheduled", requested_at=now.utc, priority_set_by=None, priority_reason=None)
         appt = body.appointment_minute if body.appointment_minute is not None else now.minute + 45
         lead = sum(t.est_min for t in ex.prep_tasks) + 6
         ex.appointment_at, ex.expected_arrival_at = now.at(appt), now.at(max(now.minute, appt - lead))

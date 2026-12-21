@@ -148,6 +148,14 @@ def lane_rooms(specs: dict[str, MachineSpec], lane: str) -> frozenset[str]:
     return frozenset(mid for mid, s in specs.items() if s.lane == lane) | {lane_machine(lane)}
 
 
+def planning_weight(weight_kg: float | None) -> float:
+    """The weight the planner checks against a table limit: the recorded weight, or 0 when not known.
+
+    An unknown weight never blocks a room; the readiness card shows it as not known so staff ask before the scan.
+    """
+    return float(weight_kg) if weight_kg is not None else 0.0
+
+
 def compatibility(spec: MachineSpec, *, protocol: str, contrast: bool, category: str, mobility: str,
                   weight_kg: float) -> tuple[bool, str | None]:
     cap = spec.capabilities.get(protocol)
@@ -179,7 +187,7 @@ def gown_kind(protocol: str) -> str:
     return "gown_head" if protocol == "brain" else "gown_body"
 
 
-def prep_steps(*, category: str, mobility: str, contrast: bool, egfr_recent: bool, iv_in_situ: bool,
+def prep_steps(*, category: str, mobility: str, contrast: bool, egfr_recent: bool | None, iv_in_situ: bool | None,
                emergency: bool, prep_bay: bool = True, contrast_screened: bool = True,
                await_egfr: bool = True) -> list[tuple[str, bool]]:
     """External preparation steps (kind, uses_prep_bay) — never part of room occupancy.
@@ -203,7 +211,7 @@ def prep_steps(*, category: str, mobility: str, contrast: bool, egfr_recent: boo
         steps.append(("handover", False))
     if contrast:
         steps.append(("screening", False))
-        if not egfr_recent:
+        if not egfr_recent and await_egfr:
             steps.append(("lab_egfr", False))
     if category in ("OPD", "TRANSFER") or (category == "IPD" and mobility != "stretcher"):
         steps.append(("gown", False))

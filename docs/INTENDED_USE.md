@@ -51,7 +51,8 @@ Not intended for: other imaging modalities, out-of-hours single-radiographer ope
 | Inputs | Outputs |
 |---|---|
 | Booked examinations: protocol, contrast, category (OPD, IPD, ER, transfer), mobility, weight | Proposed schedules, with the patients each one re-times and by how much |
-| Readiness: IV line, contrast safety screen, kidney function (eGFR) | Emergency routing proposals: room, door-to-CT P50/P90 for each room, the reasons |
+| Readiness: IV line, contrast safety screen, kidney function (eGFR); on the readiness card, each item with who reported it, by which channel, and whether it was checked against the original | Emergency routing proposals: room, door-to-CT P50/P90 for each room, the reasons |
+| A referral reply pasted by staff (the reply form) | The referral message for staff to copy into their own channel; the reply's items for staff to confirm one by one |
 | Emergencies typed by staff: type (stroke, trauma, pulmonary embolism, acute abdomen), source, expected arrival | Room-time predictions with P50/P80/P90 ranges |
 | Transfer requests and staff-typed ETA updates | Transfer CT-ready time estimates, labelled with where their speed comes from |
 | Room status; optionally the scanner's own reports (DICOM MPPS) | Notifications to staff, and to the OPD or ward team of a booked patient whose appointment moved |
@@ -62,8 +63,18 @@ Not intended for: other imaging modalities, out-of-hours single-radiographer ope
 - **It does not diagnose, read images or decide clinical urgency.** The emergency type is chosen by staff;
   clinical priority (1–3) is set only by a radiologist (or administrator), with a reason, and audited.
 - **It does not decide contrast safety.** It shows the readiness checklist and waits for it; only a radiologist
-  may waive the eGFR check. The stroke pathway's default of scanning without waiting for eGFR is shown as such
-  and is a policy the hospital must confirm (hazard log, action A-07).
+  may waive the eGFR check. What each pathway waits for is the department's rule, set by a radiologist on the
+  rules page; the defaults (including the stroke pathway's scan without waiting for eGFR) are shown as examples
+  until the hospital confirms them (hazard log, action A-07). The readiness card never judges a value (no eGFR
+  threshold); it records what was reported, by whom and how, and whether it was checked against the original.
+- **It does not accept referrals or read them with AI.** Acceptance is recorded by the receiving hospital's
+  staff, naming the accepting physician. The referral message is built from fixed text and the department's
+  rules and sent by a person through the channel the hospitals already use; no LINE, HOSxP, RIS or PACS
+  interface is assumed. A pasted reply is read by fixed rules, saved only for the items a person confirms, and
+  counts as reported, never as checked. Referral documents are not assumed to be digitised: the original is
+  checked on paper when the patient arrives.
+- **It does not decide whether imaging done elsewhere is repeated.** A radiologist decides, with a reason to
+  repeat.
 - **It does not control scanners** and never interrupts an active scan. Staff can always scan without it.
 - **It does not identify patients.** It works with pseudonyms; identifying the patient at the scanner stays
   with the department's own procedure.
@@ -119,8 +130,11 @@ In this order:
 1. A regulatory screening opinion, and the hospital's approval, including its ethics committee for any study.
 2. A clinical safety officer appointed by the developer, and one by the hospital. The [hazard log](HAZARD_LOG.md)
    reviewed and re-rated, and local hazards added by the hospital.
-3. The hazard log's open actions closed, in particular a clinical build without the offline demo and the
-   simulated clock (A-05), escalation of unapproved emergency routings (A-01) and configurable approvers (A-04).
+3. The hazard log's open actions closed, in particular running the clinical build on the real clock (A-05; the
+   build without the offline demo, simulation controls and demo accounts exists), escalation of unapproved
+   emergency routings (A-01), configurable approvers (A-04) and a usability test with no safety errors (A-12).
+   Before that, a month of paper observation of real referrals ([OBSERVATION_PROTOCOL.md](OBSERVATION_PROTOCOL.md))
+   checks whether the readiness card answers a real gap.
 4. Integration with the hospital's RIS/HIS and scanners built and validated. None exists today.
 5. Retrospective validation on the hospital's own data ([DATA_REQUEST.md](DATA_REQUEST.md)), reported to
    TRIPOD+AI.

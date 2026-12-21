@@ -18,9 +18,12 @@ export interface AuthUser {
   full_name: string;
   role: Role;
   hospital: string | null;
+  hospital_role?: 'referring' | 'receiving' | null;
   is_active: boolean;
   permissions: string[];
   audiences: string[];
+  /** Minutes without activity before this browser signs itself out (department setting). */
+  idle_signout_min?: number;
   /** Present for a browser (cookie) session: the token every change request must echo in X-CSRF-Token. */
   csrf_token?: string;
 }
@@ -149,6 +152,17 @@ export interface HospitalRef {
 
 export type TransferStatusApi = 'requested' | 'accepted' | 'patient_ready' | 'departed' | 'arrived' | 'ct_ready' | 'scanned' | 'cancelled';
 
+export type AcceptanceChannel = 'phone' | 'teleconsult' | 'line' | 'moph_refer' | 'in_person' | 'other';
+export type TransferMilestoneKey = 'requested' | 'accepted' | 'patient_ready' | 'departed' | 'arrived' | 'ct_ready' | 'cancelled';
+
+export interface DualTimestamp {
+  happened: number | null;
+  happened_at: string | null;
+  recorded: number | null;
+  recorded_at: string | null;
+  lag_min: number | null;
+}
+
 export interface TransferSnapshot {
   id: number;
   code: string;
@@ -158,14 +172,24 @@ export interface TransferSnapshot {
   pseudo_id: string;
   protocol: ApiProtocol;
   contrast: boolean;
+  priority?: 1 | 2 | 3 | null;
   referring: HospitalRef;
   receiving: HospitalRef;
   requested: number | null;
   accepted: number | null;
+  accepting_physician?: string | null;
+  acceptance_channel?: AcceptanceChannel | string | null;
+  accepted_by_id?: number | null;
   planned_departure: number | null;
+  patient_ready?: number | null;
   departed: number | null;
   arrived: number | null;
   ct_ready: number | null;
+  cancelled?: number | null;
+  cancel_reason?: string | null;
+  manual_eta?: number | null;
+  manual_eta_note?: string | null;
+  timestamps?: Partial<Record<TransferMilestoneKey, DualTimestamp>>;
   distance_km: number;
   progress_km: number;
   remaining_km: number;
@@ -203,9 +227,9 @@ export type EmergencySource = 'ed' | 'ems' | 'referral';
 export interface EmergencyArrival {
   eta_min?: number | null;
   source?: EmergencySource | null;
-  iv_in_situ?: boolean;
-  contrast_screened?: boolean;
-  egfr_available?: boolean;
+  iv_in_situ?: boolean | null;
+  contrast_screened?: boolean | null;
+  egfr_available?: boolean | null;
 }
 
 export interface EmergencySnapshot {
@@ -322,7 +346,89 @@ export interface DepartmentSettings {
   ct_within_target_min: number;
   row_version: number;
   defaults: { opening_min: number; closing_min: number; door_to_ct_target_min: number; ct_within_target_min: number };
+  /** Shared computers sign themselves out after this many idle minutes (5–120). */
+  idle_signout_min?: number;
+  /** What each pathway waits for before contrast; set by the radiologist (department rules page). */
+  readiness_rules?: Record<Pathway, ReadinessRule>;
+  readiness_rule_defaults?: Record<Pathway, ReadinessRule>;
+  /** False until the department has saved its own rules: the defaults are this prototype's assumptions. */
+  readiness_rules_confirmed?: boolean;
+  /** Added to the referral message: the IV the department asks for, in the department's words. */
+  iv_request_text?: string | null;
+  updated_by?: string | null;
+  updated_at?: string | null;
 }
+
+export type Pathway = 'stroke' | 'trauma' | 'pulmonary_embolism' | 'acute_abdomen' | 'referral_urgent' | 'referral_semi_urgent';
+export interface ReadinessRule { await_egfr: boolean; hold_until: 'reported' | 'checked' }
+
+export type FactKey = 'prev_contrast_reaction' | 'kidney_risk' | 'egfr' | 'iv_line' | 'weight' | 'outside_imaging';
+export type FactState = 'not_known' | 'not_awaited' | 'reported' | 'checked' | 'differs';
+export type Channel = 'phone' | 'line' | 'radio' | 'paper' | 'patient' | 'crew' | 'ed' | 'moph_refer';
+export type FactValue =
+  | 'yes' | 'no' | 'unknown'
+  | { value: number; test_date: string | null }
+  | { text: string }
+  | { kg: number }
+  | { none: true };
+
+/** One line of the readiness card: what is known, who said so, how, and whether it was checked. */
+export interface CaseFact {
+  key: FactKey;
+  label: string;
+  state: FactState;
+  value: FactValue | null;
+  reported_value: FactValue | null;
+  channel: Channel | null;
+  source_note: string | null;
+  happened_at: string | null;
+  recorded_at: string | null;
+  recorded_by: string | null;
+  checked_by: string | null;
+  checked_at: string | null;
+  ack_by: string | null;
+  ack_at: string | null;
+  needs_ack: boolean;
+}
+
+export interface CaseTimelineItem {
+  what: string;
+  happened_at: string | null;
+  recorded_at: string | null;
+  by: string | null;
+  role: string | null;
+  how: string | null;
+  detail: Record<string, unknown> | null;
+}
+
+/** `GET /cases/{kind}/{id}`: one referral or emergency as its readiness card shows it. */
+export interface CaseView {
+  kind: 'transfer' | 'emergency';
+  id: number;
+  code: string;
+  status: string;
+  urgency?: string;
+  type?: string;
+  pseudo_id: string | null;
+  from: string | null;
+  protocol: string | null;
+  contrast: boolean | null;
+  accepting_physician?: string | null;
+  acceptance_channel?: string | null;
+  eta: number | null;
+  eta_source: 'staff' | 'estimated' | null;
+  arrived: number | null;
+  pathway: Pathway;
+  rule: ReadinessRule;
+  facts: CaseFact[];
+  outside_imaging_decision: { choice: 'use' | 'repeat'; reason: string | null; by: string | null; at: string | null } | null;
+  timeline: CaseTimelineItem[];
+}
+
+export interface CaseAuditItem { id: number; at: string | null; user: string | null; role: string | null; action: string; detail: Record<string, unknown> | null }
+
+export interface ReferralMessage { message: string; template: string; code: string }
+export interface ReplyPreview { code: string; departed: string | null; fields: Partial<Record<FactKey, FactValue | null>> }
 
 /** A CT room as `GET /machines` returns it: the local facts a department adjusts (`PUT /machines/{id}/settings`). */
 export interface MachineInfo {
@@ -406,8 +512,13 @@ export interface OpEvent {
   message: string;
   payload: Record<string, unknown>;
   sim_at: string;
+  happened_at?: string;
+  recorded_at?: string;
   clock: string;
+  recorded_clock?: string;
+  entry_lag_min?: number;
   minute: number;
+  recorded_minute?: number;
 }
 
 export interface PendingPlan {
@@ -418,9 +529,14 @@ export interface PendingPlan {
   emergency_case_id: number | null;
   based_on_version: number | null;
   affected: number;
+  delayed_count?: number;
+  avg_delay_min?: number;
+  max_delay_min?: number;
+  moved_count?: number;
 }
 
 export interface Snapshot {
+  scope?: 'department' | 'referring';
   clock: {
     service_day: string;
     minute: number;
@@ -727,6 +843,30 @@ export interface TransferCreateBody {
   urgency: 'urgent' | 'semi_urgent';
   departure_in_min: number;
   clinical_summary?: string;
+  happened_at_minute?: number;
+}
+
+export interface TransferAcceptBody {
+  accepting_physician: string;
+  channel?: AcceptanceChannel;
+  note?: string;
+  happened_at_minute?: number;
+}
+
+export interface TransferEtaUpdateBody {
+  eta_min: number;
+  note?: string;
+  happened_at_minute?: number;
+}
+
+export interface TransferCancelBody {
+  reason: string;
+  happened_at_minute?: number;
+}
+
+export interface TransferEventTimeBody {
+  note?: string;
+  happened_at_minute?: number;
 }
 
 export interface MachineStatusBody {
@@ -746,4 +886,19 @@ export interface AccuracyReport {
   targets?: { p80: number; p90: number };
   calibration?: { model: string; method: string; factors: Partial<Record<'p50' | 'p80' | 'p90', number>>; protocols_calibrated?: number };
   synthetic_holdout?: { active_model: string; active: { mae_p50: number; coverage_p80: number; coverage_p90: number; n: number } };
+}
+
+/** n cases, and their median and 90th percentile in minutes (null when n = 0). */
+export interface MeasureStat { n: number; median_min: number | null; p90_min: number | null }
+
+/** `GET /analytics/referral-measures`: today's referral and pre-alert measures, from happened-at times. No patient data. */
+export interface ReferralMeasures {
+  service_day: string;
+  acceptance_to_arrival: MeasureStat;
+  notice_before_arrival: { transfers: MeasureStat; prealerts: MeasureStat };
+  door_to_ct: { emergencies: MeasureStat; transfers: MeasureStat };
+  missing_on_arrival: { arrived: number; by_key: Record<FactKey, number> };
+  reported_then_differed: number;
+  outside_imaging: { use: number; repeat: number; repeat_reasons: string[] };
+  overrides: { plans_rejected: number; emergency_forced_room: number };
 }

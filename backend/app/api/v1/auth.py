@@ -31,9 +31,17 @@ _FAILURES: dict[str, deque] = defaultdict(deque)
 MAX_FAILURES_PER_MIN = 5
 
 
+def session_user(db: Session, u: User) -> dict:
+    """The signed-in user plus what the browser needs for this session (the department's idle sign-out time)."""
+    from app.services import department as D
+
+    return user_dict(u) | {"idle_signout_min": D.get(db).idle_signout_min or 15}
+
+
 def user_dict(u: User) -> dict:
     return {"id": u.id, "username": u.username, "full_name": u.full_name, "role": u.role,
-            "hospital": u.hospital.code if u.hospital else None, "is_active": u.is_active,
+            "hospital": u.hospital.code if u.hospital else None,
+            "hospital_role": u.hospital.role if u.hospital else None, "is_active": u.is_active,
             "permissions": sorted(p.value for p in ROLE_PERMISSIONS[Role(u.role)]),
             "audiences": sorted(user_audiences(u))}
 
@@ -58,7 +66,7 @@ def _login(db: Session, request: Request, username: str, password: str, *, respo
     q.clear()
     s = get_settings()
     csrf = secrets.token_urlsafe(32) if response is not None else None
-    token = create_access_token(str(user.id), user.role, {"csrf": csrf} if csrf else None)
+    token = create_access_token(str(user.id), user.role, {"tv": user.token_version or 0} | ({"csrf": csrf} if csrf else {}))
     audit(db, user=user, action="auth.login", entity_type="user", entity_id=user.id,
           detail={"session": "cookie" if csrf else "token"}, ip=request.client.host if request.client else None)
     db.commit()
@@ -67,9 +75,9 @@ def _login(db: Session, request: Request, username: str, password: str, *, respo
         response.set_cookie(s.session_cookie_name, token, httponly=True, secure=bool(s.session_cookie_secure),
                             samesite="strict", path="/")
         return {"token_type": "cookie", "csrf_token": csrf, "expires_in": s.access_token_minutes * 60,
-                "user": user_dict(user)}
+                "user": session_user(db, user)}
     return {"access_token": token, "token_type": "bearer", "expires_in": s.access_token_minutes * 60,
-            "user": user_dict(user)}
+            "user": session_user(db, user)}
 
 
 @router.post("/auth/login", summary="Log in: a bearer JWT in the body, or (session=cookie) an HttpOnly session cookie")
@@ -83,21 +91,28 @@ def token(request: Request, form: OAuth2PasswordRequestForm = Depends(), db: Ses
 
 
 @router.get("/auth/me", summary="The signed-in user; for a cookie session also its CSRF token (for a reloaded page)")
-def me(request: Request, user: User = Depends(get_current_user)) -> dict:
+def me(request: Request, user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> dict:
     csrf = getattr(request.state, "session_csrf", None)
-    return user_dict(user) | ({"csrf_token": csrf} if csrf else {})
+    return session_user(db, user) | ({"csrf_token": csrf} if csrf else {})
 
 
-@router.post("/auth/logout", status_code=204, summary="End the browser session (clears the session cookie)")
+@router.post("/auth/logout", status_code=204,
+             summary="Sign out: ends every session of this user on the server and clears the session cookie")
 def logout(request: Request, db: Session = Depends(get_db)) -> Response:
     s = get_settings()
-    token = request.cookies.get(s.session_cookie_name)
+    auth_header = request.headers.get("authorization", "")
+    token = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else request.cookies.get(s.session_cookie_name)
     if token:
         try:
-            user = db.get(User, int(decode_token(token)["sub"]))
+            payload = decode_token(token)
+            user = db.get(User, int(payload["sub"]))
+            if user is not None and payload.get("tv", 0) != (user.token_version or 0):
+                user = None  # already signed out
         except (jwt.PyJWTError, KeyError, ValueError):
             user = None
         if user is not None:
+            # Server-side sign-out: a copied cookie or a token left on a shared computer stops working too.
+            user.token_version = (user.token_version or 0) + 1
             audit(db, user=user, action="auth.logout", entity_type="user", entity_id=user.id,
                   ip=request.client.host if request.client else None)
             db.commit()

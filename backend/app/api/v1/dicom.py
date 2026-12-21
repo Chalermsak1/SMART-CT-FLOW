@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.deps import require
+from app.api.deps import require, require_department_staff
 from app.core.config import get_settings
 from app.core.permissions import Perm
 from app.database.session import get_db
@@ -26,7 +26,8 @@ def _step(p: PerformedProcedureStep, now) -> dict:  # noqa: ANN001
 
 
 @router.get("/status", summary="Gateway configuration, rooms and recent DICOM traffic")
-def status(db: Session = Depends(get_db), _: User = Depends(require(Perm.READ_OPERATIONS))) -> dict:
+def status(db: Session = Depends(get_db), user: User = Depends(require(Perm.READ_OPERATIONS))) -> dict:
+    require_department_staff(user)
     s, gw, now = get_settings(), server.gateway, sim_now(db)
     active = {x.machine_id: x for x in db.scalars(select(ScanSession).where(ScanSession.status == "active")).all()}
     rooms = [{"id": m.id, "ae_title": m.ae_title, "progress_source": m.progress_source,
@@ -53,7 +54,8 @@ def status(db: Session = Depends(get_db), _: User = Depends(require(Perm.READ_OP
 
 @router.get("/worklist", summary="What a CT console's Modality Worklist shows (approved schedule only)")
 def worklist(station: str | None = Query(None, max_length=16, description="Scheduled Station AE title, e.g. CT2"),
-             db: Session = Depends(get_db), _: User = Depends(require(Perm.READ_OPERATIONS))) -> list[dict]:
+             db: Session = Depends(get_db), user: User = Depends(require(Perm.READ_OPERATIONS))) -> list[dict]:
+    require_department_staff(user)
     return [{"exam_id": e.exam_id, "accession": e.accession, "patient_id": e.patient_id, "protocol": e.protocol_code,
              "protocol_name": e.protocol_name, "contrast": e.contrast, "priority": e.priority,
              "station_ae": e.station_ae, "start": e.start.isoformat(), "sps_status": e.sps_status}

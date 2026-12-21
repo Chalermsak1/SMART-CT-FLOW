@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from app.core.config import get_settings
-from app.tests.conftest import PASSWORD
+from app.tests.conftest import PASSWORD, new_user
 
 LOGIN = "/api/v1/auth/login"
 
@@ -67,8 +67,11 @@ def test_bearer_tokens_still_work_without_csrf_and_are_unchanged(client, engine,
     assert "csrf_token" not in client.get("/api/v1/auth/me", headers=h).json()
 
 
-def test_logout_clears_the_cookie(browser):
-    _cookie_login(browser)
+def test_logout_clears_the_cookie(browser, api):
+    # a throwaway user: signing out revokes every session of that user, the shared test tokens included
+    name, pw = new_user(api)
+    r = browser.post(LOGIN, json={"username": name, "password": pw, "session": "cookie"})
+    assert r.status_code == 200, r.text
     r = browser.post("/api/v1/auth/logout")
     assert r.status_code == 204
     assert "max-age=0" in r.headers["set-cookie"].lower()

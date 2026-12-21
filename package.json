@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "build:clinical": "tsc -b && VITE_CLINICAL_BUILD=true vite build --outDir dist-clinical",
     "lint": "oxlint",
     "preview": "vite preview",
     "test": "vitest run",

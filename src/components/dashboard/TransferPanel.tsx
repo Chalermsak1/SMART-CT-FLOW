@@ -135,7 +135,7 @@ export function TransferPanel({ transfers, records, patients, t, etaSync }: { tr
   const prepPlan = [
     { label: 'CT protocol pre-selected & injector loaded', at: ct.ctReady - 8 },
     { label: `Stretcher team at ambulance bay`, at: pred.eta - 3 },
-    { label: `${machine} queue protected (auto-buffer)`, at: ct.ctReady - 15 },
+    { label: `${machine} slot reserved for arrival`, at: ct.ctReady - 15 },
   ].sort((a, b) => a.at - b.at);
 
   return (

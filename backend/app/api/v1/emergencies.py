@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.api.deps import IdempotencyKey, PageParams, ops_write, page, require
+from app.api.deps import IdempotencyKey, PageParams, ops_write, page, require, require_department_staff
 from app.core.config import get_settings
 from app.core.errors import NotFound
 from app.core.permissions import Perm
@@ -103,7 +103,8 @@ def create(body: EmergencyCreate, idem: str | None = IdempotencyKey, db: Session
 
 @router.get("")
 def list_cases(params: PageParams = Depends(), status: str | None = None, db: Session = Depends(get_db),
-               _: User = Depends(require(Perm.READ_OPERATIONS))) -> dict:
+               user: User = Depends(require(Perm.READ_OPERATIONS))) -> dict:
+    require_department_staff(user)
     now = sim_now(db)
     stmt = select(EmergencyCase)
     if status:
@@ -114,7 +115,8 @@ def list_cases(params: PageParams = Depends(), status: str | None = None, db: Se
 
 
 @router.get("/{case_id}")
-def get_case(case_id: int, db: Session = Depends(get_db), _: User = Depends(require(Perm.READ_OPERATIONS))) -> dict:
+def get_case(case_id: int, db: Session = Depends(get_db), user: User = Depends(require(Perm.READ_OPERATIONS))) -> dict:
+    require_department_staff(user)
     return _with_plan(db, _get(db, case_id))
 
 

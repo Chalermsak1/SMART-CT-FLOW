@@ -39,6 +39,9 @@ class Perm(StrEnum):
     READ_AUDIT = "audit:read"
     MANAGE_DEPARTMENT = "department:settings"  # opening hours, emergency targets, adding/removing CT rooms
     # (a room's own settings and status: MANAGE_MACHINES)
+    RECORD_READINESS = "readiness:record"  # record what was reported for the readiness card, with its source
+    CHECK_READINESS = "readiness:check"  # check a reported item against the original document
+    CLINICAL_DECISION = "clinical:decide"  # acknowledge a contrast risk or a difference; decide on outside imaging
 
 
 _ALL = set(Perm)
@@ -48,16 +51,19 @@ ROLE_PERMISSIONS: dict[Role, set[Perm]] = {
     Role.RADIOLOGIST: {
         Perm.READ_OPERATIONS, Perm.READ_CLINICAL, Perm.MANAGE_EXAMS, Perm.SET_PRIORITY, Perm.OPTIMIZE,
         Perm.APPROVE_SCHEDULE, Perm.CREATE_EMERGENCY, Perm.RUN_ANALYTICS, Perm.RUN_SHADOW, Perm.READ_AUDIT,
-        Perm.MANAGE_DEPARTMENT,
+        Perm.MANAGE_DEPARTMENT, Perm.RECORD_READINESS, Perm.CHECK_READINESS, Perm.CLINICAL_DECISION,
     },
     Role.RADIOLOGIC_TECHNOLOGIST: {
         Perm.READ_OPERATIONS, Perm.READ_CLINICAL, Perm.OPERATE_QUEUE, Perm.UPDATE_PREP, Perm.MANAGE_MACHINES,
         Perm.OPTIMIZE, Perm.APPROVE_SCHEDULE, Perm.CREATE_EMERGENCY, Perm.RUN_ANALYTICS, Perm.RUN_SHADOW,
-        Perm.CONTROL_SIMULATION,
+        Perm.CONTROL_SIMULATION, Perm.RECORD_READINESS, Perm.CHECK_READINESS,
     },
-    Role.NURSE: {Perm.READ_OPERATIONS, Perm.READ_CLINICAL, Perm.UPDATE_PREP, Perm.OPERATE_QUEUE},
-    Role.ER_STAFF: {Perm.READ_OPERATIONS, Perm.READ_CLINICAL, Perm.CREATE_EMERGENCY, Perm.MANAGE_PATIENTS, Perm.MANAGE_EXAMS},
-    Role.TRANSFER_COORDINATOR: {Perm.READ_OPERATIONS, Perm.READ_CLINICAL, Perm.MANAGE_TRANSFERS, Perm.MANAGE_PATIENTS},
+    Role.NURSE: {Perm.READ_OPERATIONS, Perm.READ_CLINICAL, Perm.UPDATE_PREP, Perm.OPERATE_QUEUE, Perm.RECORD_READINESS,
+                 Perm.CHECK_READINESS},
+    Role.ER_STAFF: {Perm.READ_OPERATIONS, Perm.READ_CLINICAL, Perm.CREATE_EMERGENCY, Perm.MANAGE_PATIENTS, Perm.MANAGE_EXAMS,
+                    Perm.RECORD_READINESS},
+    Role.TRANSFER_COORDINATOR: {Perm.READ_OPERATIONS, Perm.READ_CLINICAL, Perm.MANAGE_TRANSFERS, Perm.MANAGE_PATIENTS,
+                                Perm.RECORD_READINESS},
     Role.ANALYST: {Perm.READ_OPERATIONS, Perm.RUN_ANALYTICS, Perm.RUN_SHADOW, Perm.TRAIN_MODELS},
 }
 

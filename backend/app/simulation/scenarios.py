@@ -16,12 +16,12 @@ from app.core import catalog as C
 from app.core.config import get_settings
 from app.core.permissions import ROLE_PERMISSIONS, Role
 from app.core.security import hash_password
-from app.core.timeutil import clock, today_local
+from app.core.timeutil import clock, today_local, utcnow
 from app.models import (
     AmbulanceEvent, CTMachine, CTProtocol, EmergencyCase, ExaminationOrder, Hospital, IdempotencyRecord,
     IntegrationMessage, MachineCapability, Notification, OperationalEvent, Patient, PerformedProcedureStep,
-    PredictionResult, PreparationTask, QueueEntry, RoleDef, ScanSession, ScheduleApproval, ScheduleAssignment,
-    ScheduleHead, SchedulePlan, ShadowResult, SimState, SimTruth, TransferCase, User,
+    PredictionResult, PreparationTask, QueueEntry, ReadinessFact, RoleDef, ScanSession, ScheduleApproval,
+    ScheduleAssignment, ScheduleHead, SchedulePlan, ShadowResult, SimState, SimTruth, TransferCase, User,
 )
 from app.scheduler.heuristic import pack_day
 from app.scheduler.state import OpsState, machine_specs
@@ -136,7 +136,7 @@ def wipe_operational(db: Session) -> None:
     for model in (ScheduleApproval, ScheduleAssignment, QueueEntry, ShadowResult, SchedulePlan, ScheduleHead,
                   EmergencyCase, PredictionResult, Notification, OperationalEvent, AmbulanceEvent, IntegrationMessage,
                   IdempotencyRecord, TransferCase, PerformedProcedureStep, ScanSession, PreparationTask, SimTruth,
-                  ExaminationOrder, Patient):
+                  ExaminationOrder, ReadinessFact, Patient):
         db.execute(delete(model).execution_options(synchronize_session=False))
     db.flush()
     db.expire_all()
@@ -181,6 +181,7 @@ def reset_day(db: Session, *, scenario: str = "normal", seed: int | None = None,
     hosp = {h.code: h for h in db.scalars(select(Hospital)).all()}
     receiving = hosp[RECEIVING["code"]]
     radtech = db.scalars(select(User).where(User.username == "radtech")).first()
+    radiologist = db.scalars(select(User).where(User.username == "radiologist")).first()
     coord_b = db.scalars(select(User).where(User.username == "coordinator.b")).first()
     for mrow in db.scalars(select(CTMachine)).all():
         mrow.status, mrow.down_reason, mrow.down_since, mrow.down_until = "available", None, None, None
@@ -205,17 +206,20 @@ def reset_day(db: Session, *, scenario: str = "normal", seed: int | None = None,
                              prior_room_min=p.prior_room_min, clinical_note=p.clinical_note, pseudo_id=p.pseudo_id)
         exam = create_exam(db, patient=pat, protocol=ex.protocol, contrast=ex.contrast, priority=ex.priority, day=day,
                            status="scheduled", requested_at=now.at(SEED_START_MIN - 60),
-                           priority_set_by=radtech.id if radtech else None,
-                           priority_reason="Booked priority (synthetic referral triage)")
+                           priority_set_by=(radiologist.id if radiologist and ex.priority < 3 else None),
+                           priority_reason=("Clinician-triaged priority (synthetic seed)" if ex.priority < 3 else None))
         attach_truth(db, exam, ex.truth)
         exams.append((exam, ex))
         if ex.transfer:
             st_ = ex.transfer
             st_.code = next_code(db, "tr", "TR")  # keep the live code counter in step with seeded transfers
+            req_dt = now.at(min(SEED_START_MIN, st_.request_at))
             tr = TransferCase(code=st_.code, patient_id=pat.id, exam_id=exam.id, referring_hospital_id=h.id,
                               receiving_hospital_id=receiving.id, status="accepted", urgency="semi_urgent",
-                              clinical_summary=p.clinical_note, requested_at=now.at(min(SEED_START_MIN, st_.request_at)),
-                              accepted_at=now.at(min(SEED_START_MIN, st_.request_at)), accepted_by=coord_b.id if coord_b else None,
+                              clinical_summary=p.clinical_note, requested_at=req_dt, requested_recorded_at=req_dt,
+                              accepted_at=req_dt, accepted_recorded_at=req_dt,
+                              accepted_by=coord_b.id if coord_b else None,
+                              accepting_physician="Dr. Somchai (synthetic)", acceptance_channel="phone",
                               planned_departure_at=now.at(st_.planned_departure), route=st_.route,
                               distance_km=st_.distance_km, position=list(st_.route[0]), pre_registered=True,
                               sim_profile=st_.profile, fhir_service_request_id=f"sr-{st_.code.lower()}",
@@ -243,13 +247,13 @@ def reset_day(db: Session, *, scenario: str = "normal", seed: int | None = None,
         durs = {}
         for mid, sp in specs.items():
             ok, _ = C.compatibility(sp, protocol=exam.protocol_code, contrast=exam.contrast, category=pat.category,
-                                    mobility=pat.mobility, weight_kg=pat.weight_kg)
+                                    mobility=pat.mobility, weight_kg=C.planning_weight(pat.weight_kg))
             if ok:
                 pr = predict_exam(exam, pat, mid)
                 durs[mid] = JobDuration(pr.p50, pr.p50, pr.p90, pr.phases.get("pre_scan", {}).get("p50", 0))
         jobs.append(Job(exam_id=exam.id, label=pat.pseudo_id, protocol=exam.protocol_code, contrast=exam.contrast,
                         priority=exam.priority, category=pat.category, mobility=pat.mobility, isolation=pat.isolation,
-                        weight_kg=pat.weight_kg, release=release, durations=durs,
+                        weight_kg=C.planning_weight(pat.weight_kg), release=release, durations=durs,
                         preferred_machine=C.lane_machine(exam.preferred_lane),
                         lane_rooms=C.lane_rooms(specs, exam.preferred_lane)))
     sol, slack = pack_day(jobs, machines, opening, target_end=target_end)  # planned room time = P50 x slack
@@ -284,6 +288,18 @@ def reset_day(db: Session, *, scenario: str = "normal", seed: int | None = None,
         engine.advance(db, chunk, step=1.0, notify_live=False)
         db.commit()
         t += chunk
+    # Historical notifications generated while seeding the morning stay in history, already delivered,
+    # and historical patient notices / older morning staff notices are marked read so a fresh shift
+    # does not open with dozens of stale unread backlog items or a storm of pop-up toasts.
+    settled_at = utcnow()
+    db.execute(update(Notification).where(Notification.status.in_(("queued", "retrying")))
+               .values(status="delivered", delivered_at=settled_at, next_attempt_at=None))
+    db.execute(update(Notification).where(Notification.read_at.is_(None), Notification.audience.in_(("opd", "ipd")))
+               .values(read_at=settled_at))
+    cutoff = SimNow(day, max(SEED_START_MIN, start - 20.0)).utc
+    db.execute(update(Notification).where(Notification.read_at.is_(None), Notification.sim_at.is_not(None),
+                                          Notification.sim_at < cutoff)
+               .values(read_at=settled_at))
     st = db.get(SimState, 1)
     st.running = s.sim_autostart if running is None else running
     db.commit()

@@ -70,6 +70,9 @@ class Settings(BaseSettings):
 
     # Live simulation clock ---------------------------------------------------------
     seed_on_startup: bool = True
+    # Clinical build: no demo tools on the API (clock controls, traffic injection), no published password, and a
+    # clock that runs at real speed. Patient flow is still the synthetic day until Stage 2 (real clock, real events).
+    clinical_mode: bool = False
     sim_autostart: bool = True
     sim_speed: float = 10.0  # simulated seconds per real second
     sim_tick_seconds: float = 1.0
@@ -124,6 +127,10 @@ class Settings(BaseSettings):
             raise ValueError("SMARTCT_DICOM_ALLOWED_AETS must list the scanners' AE titles in production")
         if self.environment == "production" and self.demo_password == DEFAULT_DEMO_PASSWORD:
             raise ValueError("SMARTCT_DEMO_PASSWORD must be changed from the published default in production")
+        if self.clinical_mode:
+            if self.demo_password == DEFAULT_DEMO_PASSWORD:
+                raise ValueError("SMARTCT_DEMO_PASSWORD must be changed from the published default in the clinical build")
+            self.sim_speed, self.sim_autostart = 1.0, True
         return self
 
     @property

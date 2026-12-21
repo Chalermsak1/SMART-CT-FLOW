@@ -106,11 +106,12 @@ class Patient(Base, TimestampMixin):
     # Restricted clinical attributes (clinical:read permission) ------------------------
     age_band: Mapped[str] = mapped_column(String(8), nullable=False)
     sex: Mapped[str] = mapped_column(String(1), nullable=False)
-    weight_kg: Mapped[float] = mapped_column(Float, nullable=False)
+    # None means "not known": nobody has answered yet. Never read None as "no" (see catalog.planning_weight).
+    weight_kg: Mapped[float | None] = mapped_column(Float)
     egfr: Mapped[float | None] = mapped_column(Float)
-    egfr_recent: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    contrast_allergy: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    iv_in_situ: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    egfr_recent: Mapped[bool | None] = mapped_column(Boolean)
+    contrast_allergy: Mapped[bool | None] = mapped_column(Boolean)
+    iv_in_situ: Mapped[bool | None] = mapped_column(Boolean)
     prior_room_min: Mapped[float | None] = mapped_column(Float)
     clinical_note: Mapped[str | None] = mapped_column(String(300))
     synthetic: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)

@@ -5,9 +5,9 @@ from __future__ import annotations
 from datetime import date, datetime
 
 from sqlalchemy import (
-    JSON, Boolean, CheckConstraint, Date, Float, ForeignKey, Index, Integer, String, UniqueConstraint,
+    JSON, Boolean, CheckConstraint, Date, Float, ForeignKey, Index, Integer, String, UniqueConstraint, event, inspect,
 )
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from app.core.timeutil import utcnow
 from app.database.base import Base, UTCDateTime
@@ -69,6 +69,7 @@ class OperationalEvent(Base):
     exam_id: Mapped[int | None] = mapped_column(ForeignKey("examination_orders.id", ondelete="SET NULL"))
     message: Mapped[str] = mapped_column(String(300), nullable=False)
     payload: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    recorded_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
 
 
@@ -92,6 +93,83 @@ class AuditLog(Base):
     request_id: Mapped[str | None] = mapped_column(String(64))
     idempotency_key: Mapped[str | None] = mapped_column(String(80))
     outcome: Mapped[str] = mapped_column(String(8), nullable=False, default="success")
+
+
+class ImmutableAuditLogError(RuntimeError):
+    """Raised when application code attempts to modify or delete an existing AuditLog row."""
+
+
+@event.listens_for(AuditLog, "before_update")
+def _no_audit_update(_mapper, _conn, target):  # noqa: ANN001
+    raise ImmutableAuditLogError(f"audit_logs is append-only: record {target.id} cannot be modified")
+
+
+@event.listens_for(AuditLog, "before_delete")
+def _no_audit_delete(_mapper, _conn, target):  # noqa: ANN001
+    raise ImmutableAuditLogError(f"audit_logs is append-only: record {target.id} cannot be deleted")
+
+
+@event.listens_for(Session, "before_flush")
+def _no_audit_mutations(session, _ctx, _instances):  # noqa: ANN001
+    for obj in session.deleted:
+        if isinstance(obj, AuditLog):
+            raise ImmutableAuditLogError(f"audit_logs is append-only: record {obj.id} cannot be deleted")
+    for obj in session.dirty:
+        if isinstance(obj, AuditLog) and session.is_modified(obj, include_collections=False):
+            changed = [a.key for a in inspect(obj).attrs if a.history.has_changes()]
+            if changed:
+                raise ImmutableAuditLogError(
+                    f"audit_logs is append-only: record {obj.id} fields {changed} cannot be modified"
+                )
+
+
+def install_audit_log_triggers(connection) -> None:  # noqa: ANN001
+    """Enforce append-only audit_logs at the database engine level (SQLite & PostgreSQL),
+    blocking raw/bulk UPDATE and DELETE statements in addition to ORM mutations."""
+    dialect = connection.dialect.name
+    if dialect == "sqlite":
+        connection.exec_driver_sql(
+            """
+            CREATE TRIGGER IF NOT EXISTS trg_audit_logs_no_update
+            BEFORE UPDATE ON audit_logs
+            BEGIN
+                SELECT RAISE(ABORT, 'audit_logs is append-only: updates are forbidden');
+            END;
+            """
+        )
+        connection.exec_driver_sql(
+            """
+            CREATE TRIGGER IF NOT EXISTS trg_audit_logs_no_delete
+            BEFORE DELETE ON audit_logs
+            BEGIN
+                SELECT RAISE(ABORT, 'audit_logs is append-only: deletes are forbidden');
+            END;
+            """
+        )
+    elif dialect == "postgresql":
+        connection.exec_driver_sql(
+            """
+            CREATE OR REPLACE FUNCTION forbid_audit_logs_mutation() RETURNS trigger AS $$
+            BEGIN
+                -- no percent-sign format here: the driver reads the sign as a query placeholder
+                RAISE EXCEPTION USING MESSAGE = 'audit_logs is append-only: ' || TG_OP || ' is forbidden';
+            END;
+            $$ LANGUAGE plpgsql;
+            """
+        )
+        connection.exec_driver_sql("DROP TRIGGER IF EXISTS trg_audit_logs_append_only ON audit_logs")
+        connection.exec_driver_sql(
+            """
+            CREATE TRIGGER trg_audit_logs_append_only
+            BEFORE UPDATE OR DELETE OR TRUNCATE ON audit_logs
+            FOR EACH STATEMENT EXECUTE FUNCTION forbid_audit_logs_mutation();
+            """
+        )
+
+
+@event.listens_for(AuditLog.__table__, "after_create")
+def _audit_table_after_create(_target, connection, **_kw):  # noqa: ANN001
+    install_audit_log_triggers(connection)
 
 
 class ShadowResult(Base):
@@ -170,6 +248,13 @@ class DepartmentSettings(Base):
     closing_min: Mapped[float] = mapped_column(Float, nullable=False, default=1200.0)  # 20:00
     door_to_ct_target_min: Mapped[float] = mapped_column(Float, nullable=False, default=25.0)
     ct_within_target_min: Mapped[float] = mapped_column(Float, nullable=False, default=60.0)
+    # Shared computers sign themselves out after this many minutes without activity.
+    idle_signout_min: Mapped[int] = mapped_column(Integer, nullable=False, default=15, server_default="15")
+    # What each pathway waits for before a contrast scan ({pathway: {"await_egfr", "hold_until"}}). None until the
+    # department saves its own: the defaults are this prototype's assumptions, shown as such.
+    readiness_rules: Mapped[dict | None] = mapped_column(JSON)
+    # The IV the department asks referring hospitals for, in its own words (added to the referral message).
+    iv_request_text: Mapped[str | None] = mapped_column(String(120))
     row_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow, nullable=False)

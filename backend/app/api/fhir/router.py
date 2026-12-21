@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.deps import ops_write, require
+from app.api.deps import ops_write, referring_hospital_id, require
 from app.core.permissions import Perm
 from app.core.timeutil import utcnow
 from app.database.session import get_db
@@ -28,6 +28,11 @@ def _fhir(content: dict, status: int = 200) -> JSONResponse:
 def _not_found(rt: str, rid: str) -> JSONResponse:
     return _fhir({"resourceType": "OperationOutcome", "issue": [
         {"severity": "error", "code": "not-found", "diagnostics": f"{rt}/{rid} not found"}]}, 404)
+
+
+def _forbidden(msg: str = "Referring-hospital coordinators may only access their own hospital's referrals") -> JSONResponse:
+    return _fhir({"resourceType": "OperationOutcome", "issue": [
+        {"severity": "error", "code": "forbidden", "diagnostics": msg}]}, 403)
 
 
 @router.get("/metadata", summary="CapabilityStatement (mock)")
@@ -69,9 +74,13 @@ def transaction(bundle: dict = Body(...), db: Session = Depends(get_db),
         return _fhir({"resourceType": "OperationOutcome", "issue": [
             {"severity": "error", "code": "business-rule", "diagnostics": str(exc)}]}, 422)
     ref_code = fields.pop("referring_code") or (user.hospital.code if user.hospital else None)
-    if ref_code is None or db.scalars(select(Hospital).where(Hospital.code == ref_code, Hospital.role == "referring")).first() is None:
+    ref_hosp = db.scalars(select(Hospital).where(Hospital.code == ref_code, Hospital.role == "referring")).first() if ref_code else None
+    if ref_code is None or ref_hosp is None:
         return _fhir({"resourceType": "OperationOutcome", "issue": [
             {"severity": "error", "code": "business-rule", "diagnostics": "requester must be a referring Organization"}]}, 422)
+    ref_hosp_id = referring_hospital_id(user)
+    if ref_hosp_id is not None and ref_hosp.id != ref_hosp_id:
+        return _forbidden("You may only submit referrals for your own hospital")
     with ops_write():
         kw = {k: v for k, v in fields.items() if v is not None}
         tr = T.create_transfer(db, user=user, now=sim_now(db), referring_code=ref_code, via="fhir", **kw)
@@ -93,41 +102,56 @@ def _transfer_by(db: Session, col, rid: str) -> TransferCase | None:  # noqa: AN
 
 
 @router.get("/Task/{rid}")
-def get_task(rid: str, db: Session = Depends(get_db), _: User = Depends(require(Perm.READ_CLINICAL))) -> JSONResponse:
+def get_task(rid: str, db: Session = Depends(get_db), user: User = Depends(require(Perm.READ_CLINICAL))) -> JSONResponse:
     tr = _transfer_by(db, TransferCase.fhir_task_id, rid)
     if tr is None:
         return _not_found("Task", rid)
+    ref_hosp_id = referring_hospital_id(user)
+    if ref_hosp_id is not None and tr.referring_hospital_id != ref_hosp_id:
+        return _forbidden()
     return _fhir(F.task_resource(tr, tr.patient, db.get(Hospital, tr.referring_hospital_id), db.get(Hospital, tr.receiving_hospital_id)))
 
 
 @router.get("/ServiceRequest/{rid}")
-def get_sr(rid: str, db: Session = Depends(get_db), _: User = Depends(require(Perm.READ_CLINICAL))) -> JSONResponse:
+def get_sr(rid: str, db: Session = Depends(get_db), user: User = Depends(require(Perm.READ_CLINICAL))) -> JSONResponse:
     tr = _transfer_by(db, TransferCase.fhir_service_request_id, rid)
     if tr is None:
         return _not_found("ServiceRequest", rid)
+    ref_hosp_id = referring_hospital_id(user)
+    if ref_hosp_id is not None and tr.referring_hospital_id != ref_hosp_id:
+        return _forbidden()
     return _fhir(F.service_request(tr.exam, tr.patient, db.get(Hospital, tr.referring_hospital_id),
                                    db.get(Hospital, tr.receiving_hospital_id), rid, tr.clinical_summary))
 
 
 @router.get("/Encounter/{rid}")
-def get_encounter(rid: str, db: Session = Depends(get_db), _: User = Depends(require(Perm.READ_CLINICAL))) -> JSONResponse:
+def get_encounter(rid: str, db: Session = Depends(get_db), user: User = Depends(require(Perm.READ_CLINICAL))) -> JSONResponse:
     tr = db.scalars(select(TransferCase).where(TransferCase.code == rid.removeprefix("enc-").upper())).first()
     if tr is None:
         return _not_found("Encounter", rid)
+    ref_hosp_id = referring_hospital_id(user)
+    if ref_hosp_id is not None and tr.referring_hospital_id != ref_hosp_id:
+        return _forbidden()
     return _fhir(F.encounter_resource(tr, tr.patient, db.get(Hospital, tr.referring_hospital_id), db.get(Hospital, tr.receiving_hospital_id)))
 
 
 @router.get("/Patient/{rid}")
-def get_patient(rid: str, db: Session = Depends(get_db), _: User = Depends(require(Perm.READ_CLINICAL))) -> JSONResponse:
+def get_patient(rid: str, db: Session = Depends(get_db), user: User = Depends(require(Perm.READ_CLINICAL))) -> JSONResponse:
     p = db.scalars(select(Patient).where(Patient.pseudo_id == _pseudo(rid))).first()
     if p is None:
         return _not_found("Patient", rid)
+    ref_hosp_id = referring_hospital_id(user)
+    if ref_hosp_id is not None and p.hospital_id != ref_hosp_id:
+        return _forbidden()
     return _fhir(F.patient_resource(p, db.get(Hospital, p.hospital_id)))
 
 
 @router.get("/Observation", summary="Search Observations by patient pseudo id")
-def search_obs(patient: str, db: Session = Depends(get_db), _: User = Depends(require(Perm.READ_CLINICAL))) -> JSONResponse:
+def search_obs(patient: str, db: Session = Depends(get_db), user: User = Depends(require(Perm.READ_CLINICAL))) -> JSONResponse:
     p = db.scalars(select(Patient).where(Patient.pseudo_id == _pseudo(patient.removeprefix("Patient/")))).first()
+    ref_hosp_id = referring_hospital_id(user)
+    if p is not None and ref_hosp_id is not None and p.hospital_id != ref_hosp_id:
+        return _forbidden()
     obs = F.observations(p, sim_now(db).utc) if p else []  # dated on the simulated timeline, like Task
     return _fhir({"resourceType": "Bundle", "type": "searchset", "total": len(obs),
                   "entry": [{"resource": o} for o in obs]})

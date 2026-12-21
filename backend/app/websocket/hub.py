@@ -34,12 +34,30 @@ class Connection:
     role: str | None
     audiences: set[str]
     topics: set[str] = field(default_factory=lambda: {"*"})
+    referring_hospital_id: int | None = None
 
     def accepts(self, msg: dict) -> bool:
         aud = msg.get("audience")
         if aud is not None and aud not in self.audiences:
             return False
         topic = msg.get("type", "")
+        if self.referring_hospital_id is not None:
+            if topic == "snapshot":
+                pass
+            elif topic == "event":
+                data = msg.get("data") or {}
+                if data.get("category") != "transfer" or (data.get("payload") or {}).get("referring_hospital_id") != self.referring_hospital_id:
+                    return False
+            elif topic == "notification":
+                data = msg.get("data") or {}
+                if (data.get("payload") or {}).get("referring_hospital_id") != self.referring_hospital_id:
+                    return False
+            elif topic.startswith("transfer."):
+                data = msg.get("data") or {}
+                if data.get("referring_hospital_id") != self.referring_hospital_id:
+                    return False
+            else:
+                return False
         return "*" in self.topics or topic in self.topics or topic.split(".")[0] in self.topics
 
 
@@ -231,10 +249,21 @@ class Hub:
             targets = [c for c in self.connections if c.accepts(msg)]
         if not targets:
             return
+        scoped_cache: dict[int, dict] = {}
 
         async def send(c: Connection) -> Connection | None:
+            payload = msg
+            if c.referring_hospital_id is not None and msg.get("type") == "snapshot":
+                if c.referring_hospital_id not in scoped_cache:
+                    from app.services.queue import scope_snapshot_for_referring
+
+                    scoped_cache[c.referring_hospital_id] = {
+                        "type": "snapshot",
+                        "data": scope_snapshot_for_referring(msg["data"], c.referring_hospital_id),
+                    }
+                payload = scoped_cache[c.referring_hospital_id]
             try:
-                await asyncio.wait_for(c.ws.send_json(msg), timeout=3)
+                await asyncio.wait_for(c.ws.send_json(payload), timeout=3)
                 return None
             except Exception:  # noqa: BLE001 - client went away or too slow
                 return c

@@ -2,6 +2,16 @@
 // override with VITE_API_BASE (e.g. http://localhost:8000) when serving the UI elsewhere.
 import type {
   AccuracyReport,
+  CaseAuditItem,
+  CaseView,
+  Channel,
+  FactKey,
+  FactValue,
+  Pathway,
+  ReadinessRule,
+  ReferralMeasures,
+  ReferralMessage,
+  ReplyPreview,
   AuthUser,
   BenefitStudy,
   DepartmentSettings,
@@ -17,7 +27,11 @@ import type {
   ForecastResponse,
   HospitalInfo,
   MachineStatusBody,
+  TransferAcceptBody,
+  TransferCancelBody,
   TransferCreateBody,
+  TransferEtaUpdateBody,
+  TransferEventTimeBody,
   LoginResponse,
   NotificationItem,
   Page,
@@ -50,6 +64,7 @@ export class ApiError extends Error {
 // only the session's CSRF token (in memory), which every change request echoes; a reload gets it back from /auth/me.
 if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem(LEGACY_TOKEN_KEY);
 let csrf: string | null = null;
+let pendingLogout: Promise<void> = Promise.resolve();
 let onUnauthorized: (() => void) | null = null;
 
 export const auth = {
@@ -121,10 +136,14 @@ function safeJson(text: string): unknown {
 export const newIdempotencyKey = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
 
 const v1 = (p: string) => `/api/v1${p}`;
+type CaseKind = 'transfer' | 'emergency';
 
 export const api = {
   health: () => request<{ status: string; database: string; redis: boolean; sim_clock: number | null; disclaimer: string }>('/health', { timeoutMs: 4000 }),
   login: async (username: string, password: string) => {
+    // A sign-out revokes every session of that user on the server: let one still on its way land first, or it would
+    // revoke the session this sign-in creates (same person signing straight back in).
+    await pendingLogout;
     const res = await request<LoginResponse>(v1('/auth/login'), { method: 'POST', body: { username, password, session: 'cookie' } });
     csrf = res.csrf_token;
     return res;
@@ -136,7 +155,12 @@ export const api = {
   },
   logout: async () => {
     csrf = null;
-    await request<null>(v1('/auth/logout'), { method: 'POST' });
+    const done = request<null>(v1('/auth/logout'), { method: 'POST' });
+    pendingLogout = done.then(
+      () => undefined,
+      () => undefined,
+    );
+    await done;
   },
 
   snapshot: () => request<Snapshot>(v1('/queue/snapshot')),
@@ -159,6 +183,22 @@ export const api = {
     request<EmergencyCaseResponse>(v1(`/emergencies/${id}/readiness/${kind}`), { method: 'POST', body: { action, note }, timeoutMs: 45_000 }),
   emergencyStandDown: (id: number, reason: string) => request<EmergencyCaseResponse>(v1(`/emergencies/${id}/stand-down`), { method: 'POST', body: { reason } }),
   departmentSettings: () => request<DepartmentSettings>(v1('/department/settings')),
+  caseView: (kind: CaseKind, id: number) => request<CaseView>(v1(`/cases/${kind}/${id}`)),
+  caseAudit: (kind: CaseKind, id: number) => request<{ items: CaseAuditItem[] }>(v1(`/cases/${kind}/${id}/audit`)),
+  reportFact: (kind: CaseKind, id: number, key: FactKey, body: { value: FactValue; channel: Channel; note?: string; happened_at_minute?: number }) =>
+    request<CaseView>(v1(`/cases/${kind}/${id}/readiness/${key}/report`), { method: 'POST', body }),
+  checkFact: (kind: CaseKind, id: number, key: FactKey, body: { matches: boolean; original_value?: FactValue }) =>
+    request<CaseView>(v1(`/cases/${kind}/${id}/readiness/${key}/check`), { method: 'POST', body }),
+  acknowledgeFact: (kind: CaseKind, id: number, key: FactKey) =>
+    request<CaseView>(v1(`/cases/${kind}/${id}/readiness/${key}/acknowledge`), { method: 'POST' }),
+  outsideImagingDecision: (kind: CaseKind, id: number, choice: 'use' | 'repeat', reason?: string) =>
+    request<CaseView>(v1(`/cases/${kind}/${id}/outside-imaging/decision`), { method: 'POST', body: { choice, reason: reason || undefined } }),
+  referralMessage: (id: number) => request<ReferralMessage>(v1(`/transfers/${id}/message`)),
+  markMessageSent: (id: number, channel: Channel) => request<unknown>(v1(`/transfers/${id}/message/sent`), { method: 'POST', body: { channel } }),
+  previewReply: (id: number, text: string) => request<ReplyPreview>(v1(`/transfers/${id}/reply/preview`), { method: 'POST', body: { text } }),
+  saveReply: (id: number, text: string, confirm: FactKey[], departed_confirmed: boolean) =>
+    request<{ saved: FactKey[]; departed: string | null }>(v1(`/transfers/${id}/reply`), { method: 'POST', body: { text, confirm, departed_confirmed } }),
+  referralMeasures: () => request<ReferralMeasures>(v1('/analytics/referral-measures')),
   machines: () => request<MachineInfo[]>(v1('/machines')),
   addRoom: (body: NewRoom) => request<MachineInfo>(v1('/machines'), { method: 'POST', body }),
   removeRoom: (id: string) => request<null>(v1(`/machines/${encodeURIComponent(id)}`), { method: 'DELETE' }),
@@ -170,7 +210,7 @@ export const api = {
   removeCalibrationImport: () => request<{ removed: boolean }>(v1('/ai/calibration-import/active'), { method: 'DELETE' }),
   updateMachineSettings: (id: string, body: MachineSettings & { expected_row_version: number }) =>
     request<MachineInfo>(v1(`/machines/${id}/settings`), { method: 'PUT', body }),
-  updateDepartmentSettings: (body: Partial<Pick<DepartmentSettings, 'opening_min' | 'closing_min' | 'door_to_ct_target_min' | 'ct_within_target_min'>> & { expected_version?: number }) =>
+  updateDepartmentSettings: (body: Partial<Pick<DepartmentSettings, 'opening_min' | 'closing_min' | 'door_to_ct_target_min' | 'ct_within_target_min' | 'idle_signout_min' | 'iv_request_text'>> & { readiness_rules?: Partial<Record<Pathway, ReadinessRule>>; expected_version?: number }) =>
     request<DepartmentSettings>(v1('/department/settings'), { method: 'PUT', body }),
   approveEmergency: (id: number, expected_active_version: number, key: string, comment?: string) =>
     request<EmergencyCaseResponse>(v1(`/emergencies/${id}/approve`), { method: 'POST', body: { expected_active_version, comment }, idempotencyKey: key }),
@@ -192,7 +232,8 @@ export const api = {
   hospitals: () => request<HospitalInfo[]>(v1('/transfers/hospitals')),
   createTransfer: (body: TransferCreateBody, key: string) =>
     request<{ id: number; code: string }>(v1('/transfers'), { method: 'POST', body, idempotencyKey: key, timeoutMs: 45_000 }),
-  transferPatientReady: (id: number) => request<unknown>(v1(`/transfers/${id}/patient-ready`), { method: 'POST' }),
+  transferPatientReady: (id: number, body?: TransferEventTimeBody) =>
+    request<unknown>(v1(`/transfers/${id}/patient-ready`), { method: 'POST', body }),
   setMachineStatus: (id: string, body: MachineStatusBody, key: string) =>
     request<{ proposed_plan: { version: number } | null }>(v1(`/machines/${id}/status`), { method: 'PUT', body, idempotencyKey: key, timeoutMs: 45_000 }),
   setProgressSource: (id: string, source: 'simulation' | 'modality') =>
@@ -200,8 +241,16 @@ export const api = {
   /** Room free: the scanner never reported the end; `exam_id` is who the room showed (null: unscheduled). */
   releaseRoom: (id: string, exam_id: number | null, outcome: 'scanned' | 'not_scanned') =>
     request<{ released: string }>(v1(`/machines/${id}/release`), { method: 'POST', body: { exam_id, outcome } }),
-  acceptTransfer: (id: number) => request<unknown>(v1(`/transfers/${id}/accept`), { method: 'POST', timeoutMs: 45_000 }),
-  departTransfer: (id: number) => request<unknown>(v1(`/transfers/${id}/depart`), { method: 'POST' }),
+  acceptTransfer: (id: number, body: TransferAcceptBody) =>
+    request<unknown>(v1(`/transfers/${id}/accept`), { method: 'POST', body, timeoutMs: 45_000 }),
+  departTransfer: (id: number, body?: TransferEventTimeBody) =>
+    request<unknown>(v1(`/transfers/${id}/depart`), { method: 'POST', body }),
+  updateTransferEta: (id: number, body: TransferEtaUpdateBody) =>
+    request<unknown>(v1(`/transfers/${id}/eta`), { method: 'POST', body, timeoutMs: 45_000 }),
+  arriveTransfer: (id: number, body?: TransferEventTimeBody) =>
+    request<unknown>(v1(`/transfers/${id}/arrived`), { method: 'POST', body }),
+  cancelTransfer: (id: number, body: TransferCancelBody) =>
+    request<unknown>(v1(`/transfers/${id}/cancel`), { method: 'POST', body }),
   reportTraffic: (id: number, delay_min: number) => request<unknown>(v1(`/transfers/${id}/traffic`), { method: 'POST', body: { delay_min } }),
   transferEta: (id: number) => request<EtaPrediction & { transfer_id: number }>(v1(`/transfers/${id}/eta`)),
 
@@ -218,7 +267,7 @@ export const api = {
   shadowRun: (body: ShadowRunRequest) => request<ShadowResult>(v1('/shadow/run'), { method: 'POST', body, timeoutMs: 120_000 }),
   shadowResults: (limit = 5) => request<Page<ShadowResult>>(v1(`/shadow/results?limit=${limit}`)),
 
-  notifications: (limit = 30) => request<Page<NotificationItem> & { unread: number }>(v1(`/notifications?limit=${limit}`)),
+  notifications: (limit = 30) => request<Page<NotificationItem> & { unread: number; staff_unread?: number }>(v1(`/notifications?limit=${limit}`)),
   readNotification: (id: number) => request<NotificationItem>(v1(`/notifications/${id}/read`), { method: 'POST' }),
   readAllNotifications: () => request<{ marked: number }>(v1('/notifications/read-all'), { method: 'POST' }),
 };

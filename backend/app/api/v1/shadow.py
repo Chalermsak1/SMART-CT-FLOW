@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.api.deps import PageParams, page, require
+from app.api.deps import PageParams, page, require, require_department_staff
 from app.core.errors import NotFound
 from app.core.permissions import Perm
 from app.database.session import SessionLocal, get_db
@@ -37,14 +37,16 @@ def run(body: ShadowRun, db: Session = Depends(get_db), user: User = Depends(req
 
 
 @router.get("/results")
-def results(params: PageParams = Depends(), db: Session = Depends(get_db), _: User = Depends(require(Perm.READ_OPERATIONS))) -> dict:
+def results(params: PageParams = Depends(), db: Session = Depends(get_db), user: User = Depends(require(Perm.READ_OPERATIONS))) -> dict:
+    require_department_staff(user)
     total = db.scalar(select(func.count()).select_from(ShadowResult))
     rows = db.scalars(select(ShadowResult).order_by(ShadowResult.id.desc()).limit(params.limit).offset(params.offset)).all()
     return page([SH.shadow_dict(r) for r in rows], total, params)
 
 
 @router.get("/results/{rid}")
-def result(rid: int, db: Session = Depends(get_db), _: User = Depends(require(Perm.READ_OPERATIONS))) -> dict:
+def result(rid: int, db: Session = Depends(get_db), user: User = Depends(require(Perm.READ_OPERATIONS))) -> dict:
+    require_department_staff(user)
     r = db.get(ShadowResult, rid)
     if r is None:
         raise NotFound("shadow result not found")
@@ -52,7 +54,8 @@ def result(rid: int, db: Session = Depends(get_db), _: User = Depends(require(Pe
 
 
 @router.get("/report", summary="Aggregate report across shadow runs (mean deltas, AI better/worse counts)")
-def report(db: Session = Depends(get_db), _: User = Depends(require(Perm.READ_OPERATIONS))) -> dict:
+def report(db: Session = Depends(get_db), user: User = Depends(require(Perm.READ_OPERATIONS))) -> dict:
+    require_department_staff(user)
     rows = db.scalars(select(ShadowResult).order_by(ShadowResult.id)).all()
     lower_better = {"avg_wait_min", "p90_wait_min", "avg_door_to_ct_min", "idle_min", "overtime_min", "day_end_min",
                     "schedule_prediction_error_min", "operating_hours", "transfer_arrival_to_ct_min"}

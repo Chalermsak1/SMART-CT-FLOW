@@ -33,8 +33,8 @@ def next_code(db: Session, key: str, prefix: str, width: int = 3) -> str:
 
 
 def create_patient(db: Session, *, hospital_id: int, category: str, mobility: str, isolation: bool = False,
-                   age_band: str = "50-59", sex: str = "F", weight_kg: float = 70.0, egfr: float | None = None,
-                   egfr_recent: bool = False, contrast_allergy: bool = False, iv_in_situ: bool = False,
+                   age_band: str = "50-59", sex: str = "F", weight_kg: float | None = None, egfr: float | None = None,
+                   egfr_recent: bool | None = None, contrast_allergy: bool | None = None, iv_in_situ: bool | None = None,
                    prior_room_min: float | None = None, clinical_note: str | None = None,
                    pseudo_id: str | None = None) -> Patient:
     if pseudo_id and db.scalars(select(Patient.id).where(Patient.pseudo_id == pseudo_id)).first() is not None:
@@ -48,8 +48,8 @@ def create_patient(db: Session, *, hospital_id: int, category: str, mobility: st
     return p
 
 
-def create_exam(db: Session, *, patient: Patient, protocol: str, contrast: bool, priority: int, day: date,
-                status: str, requested_at: datetime, is_emergency: bool = False, priority_set_by: int | None = None,
+def create_exam(db: Session, *, patient: Patient, protocol: str, contrast: bool, day: date, status: str,
+                requested_at: datetime, priority: int = 3, is_emergency: bool = False, priority_set_by: int | None = None,
                 priority_reason: str | None = None, appointment_at: datetime | None = None,
                 expected_arrival_at: datetime | None = None, transport_min: float = 1.5,
                 contrast_screened: bool = True, await_egfr: bool = True) -> ExaminationOrder:

@@ -5,7 +5,7 @@ import { useToast } from '../../hooks/useToast';
 import { cn } from '../../lib/format';
 import { Badge, Button } from '../layout/primitives';
 
-const LABEL: Record<1 | 2 | 3, string> = { 1: 'critical', 2: 'urgent', 3: 'routine' };
+const LABEL: Record<1 | 2 | 3, string> = { 1: 'Critical', 2: 'Urgent', 3: 'Routine' };
 const errText = (e: unknown) => (e instanceof ApiError ? e.message : 'Unexpected error');
 const field = 'mt-1 w-full rounded-lg border border-black/10 bg-white px-2 py-1 text-[12px] outline-none focus-visible:ring-2 focus-visible:ring-primary/40';
 
@@ -25,8 +25,8 @@ export function PriorityControl({ examId, pseudoId, priority }: { examId: number
 
   if (!be.can('exams:priority'))
     return priority < 3 ? (
-      <Badge tone={priority === 1 ? 'warning' : 'neutral'} title={`Clinical priority ${priority} (${LABEL[priority]})`}>
-        P{priority}
+      <Badge tone={priority === 1 ? 'warning' : 'neutral'} title={`Clinical priority: ${LABEL[priority]}`}>
+        {LABEL[priority]}
       </Badge>
     ) : null;
 
@@ -35,7 +35,7 @@ export function PriorityControl({ examId, pseudoId, priority }: { examId: number
     setErr(null);
     try {
       await api.setExamPriority(examId, next, reason.trim());
-      toast.push({ tone: 'info', title: `${pseudoId} priority P${priority} → P${next}`, message: 'Recorded in the audit trail. It takes effect at the next approved re-plan — use Re-optimize to propose one.' });
+      toast.push({ tone: 'info', title: `${pseudoId} priority ${LABEL[priority]} → ${LABEL[next]}`, message: 'Recorded in the audit trail. It takes effect at the next approved re-plan — use Re-optimize to propose one.' });
       setOpen(false);
       setReason('');
       await be.refresh();
@@ -52,10 +52,10 @@ export function PriorityControl({ examId, pseudoId, priority }: { examId: number
         type="button"
         onClick={() => (setOpen((v) => !v), setNext(priority))}
         aria-expanded={open}
-        aria-label={`Set priority for ${pseudoId} (now P${priority} ${LABEL[priority]})`}
+        aria-label={`${LABEL[priority]} — Set priority for ${pseudoId}`}
         className={cn('shrink-0 rounded-md px-1.5 py-px text-[10.5px] font-semibold ring-1 ring-inset transition-colors hover:bg-black/[0.04]', priority === 1 ? 'text-amber-800 ring-amber-300' : 'text-ink-2 ring-black/[0.12]')}
       >
-        P{priority}
+        {LABEL[priority]}
       </button>
       {open && (
         <form
@@ -73,7 +73,7 @@ export function PriorityControl({ examId, pseudoId, priority }: { examId: number
               <select id={ids.p} className={field} value={next} onChange={(e) => setNext(Number(e.target.value) as 1 | 2 | 3)}>
                 {([1, 2, 3] as const).map((v) => (
                   <option key={v} value={v}>
-                    P{v} · {LABEL[v]}
+                    {LABEL[v]}
                   </option>
                 ))}
               </select>

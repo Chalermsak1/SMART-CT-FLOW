@@ -23,7 +23,7 @@ export function KpiCards({ k, remainingEta }: { k: LiveKpis; remainingEta: strin
   const delta = k.avgWait - k.baselineWait;
   const sevTone = k.bottleneckSeverity === 'alert' ? 'text-warning bg-warning/10' : k.bottleneckSeverity === 'watch' ? 'text-amber-700 bg-amber-100/70' : 'text-success bg-success/10';
   return (
-    <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
+    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
       <KpiShell icon={CircleCheck} label="Daily Progress" tone="bg-primary/10 text-primary" footer={<>{k.total - k.completed} remaining · {k.emergenciesHandled} emergencies handled · est. finish {remainingEta}</>}>
         <div className="num flex items-baseline gap-1">
           <span className="text-[34px] font-semibold leading-none tracking-[-0.02em] text-ink">{k.completed}</span>

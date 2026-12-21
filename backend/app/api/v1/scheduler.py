@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.ai import batching as B
-from app.api.deps import IdempotencyKey, PageParams, ops_write, page, require
+from app.api.deps import IdempotencyKey, PageParams, ops_write, page, require, require_department_staff
 from app.core.config import get_settings
 from app.core.errors import NotFound
 from app.core.permissions import Perm
@@ -27,7 +27,8 @@ router = APIRouter(prefix="/scheduler", tags=["scheduler"])
 
 @router.get("/plans")
 def list_plans(params: PageParams = Depends(), status: str | None = None, kind: str | None = None,
-               db: Session = Depends(get_db), _: User = Depends(require(Perm.READ_OPERATIONS))) -> dict:
+               db: Session = Depends(get_db), user: User = Depends(require(Perm.READ_OPERATIONS))) -> dict:
+    require_department_staff(user)
     now = sim_now(db)
     stmt = select(SchedulePlan).where(SchedulePlan.service_day == now.day)
     if status:
@@ -40,7 +41,8 @@ def list_plans(params: PageParams = Depends(), status: str | None = None, kind: 
 
 
 @router.get("/plans/active")
-def get_active(db: Session = Depends(get_db), _: User = Depends(require(Perm.READ_OPERATIONS))) -> dict:
+def get_active(db: Session = Depends(get_db), user: User = Depends(require(Perm.READ_OPERATIONS))) -> dict:
+    require_department_staff(user)
     plan = S.active_plan(db, sim_now(db).day)
     if plan is None:
         raise NotFound("no active schedule")
@@ -48,7 +50,8 @@ def get_active(db: Session = Depends(get_db), _: User = Depends(require(Perm.REA
 
 
 @router.get("/plans/{plan_id}")
-def get_plan(plan_id: int, db: Session = Depends(get_db), _: User = Depends(require(Perm.READ_OPERATIONS))) -> dict:
+def get_plan(plan_id: int, db: Session = Depends(get_db), user: User = Depends(require(Perm.READ_OPERATIONS))) -> dict:
+    require_department_staff(user)
     plan = db.get(SchedulePlan, plan_id)
     if plan is None:
         raise NotFound("plan not found")
@@ -56,7 +59,8 @@ def get_plan(plan_id: int, db: Session = Depends(get_db), _: User = Depends(requ
 
 
 @router.get("/plans/{plan_id}/validate", summary="Independently re-validate a stored plan (no machine conflicts)")
-def validate_plan(plan_id: int, db: Session = Depends(get_db), _: User = Depends(require(Perm.READ_OPERATIONS))) -> dict:
+def validate_plan(plan_id: int, db: Session = Depends(get_db), user: User = Depends(require(Perm.READ_OPERATIONS))) -> dict:
+    require_department_staff(user)
     plan = db.get(SchedulePlan, plan_id)
     if plan is None:
         raise NotFound("plan not found")

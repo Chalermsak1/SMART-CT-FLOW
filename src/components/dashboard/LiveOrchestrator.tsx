@@ -63,7 +63,7 @@ function LiveOrchestratorView({ live }: { live: LiveOrchestratorState }) {
             </Button>
           </div>
           <Button variant="danger" size="lg" icon={Plus} onClick={() => setModalOpen(true)} disabled={ended}>
-            Inject Emergency
+            Register emergency
           </Button>
         </div>
       </div>

@@ -6,13 +6,14 @@ from app.integrations.fhir import mapping as F
 from app.integrations.fhir.validator import operation_outcome, validate_resource
 
 
-def _bundle(api, db):
+def _bundle(api, db, referring_code: str = "HOSP-A"):
     from sqlalchemy import select
 
     from app.models import Hospital, TransferCase
 
     tr = db.scalars(select(TransferCase).limit(1)).first()
-    ref, rec = db.get(Hospital, tr.referring_hospital_id), db.get(Hospital, tr.receiving_hospital_id)
+    ref = db.scalars(select(Hospital).where(Hospital.code == referring_code)).one()
+    rec = db.get(Hospital, tr.receiving_hospital_id)
     return F.referral_bundle(patient=F.patient_resource(tr.patient, ref),
                              service_request=F.service_request(tr.exam, tr.patient, ref, rec, "sr-x", "synthetic"),
                              observations_=F.observations(tr.patient), task=F.task_resource(tr, tr.patient, ref, rec))

@@ -1,5 +1,6 @@
 // Accessibility check of the rendered UI with axe-core (WCAG 2.0/2.1/2.2 A and AA rules), in server mode and in the
-// offline demo: sign-in dialog, the three views, and the forms and dialogs staff use most.
+// offline demo: sign-in dialog, the three views, the forms and dialogs staff use most, the referral case, message and
+// reply dialogs, the department rules and the printable downtime list.
 //
 // Needs the UI proxying to a running backend with the synthetic demo users (same setup as e2e:backend).
 // Env: E2E_BASE, DEMO_PW (default SmartCT-demo-2026). axe finds roughly a third to a half of WCAG issues; screen
@@ -67,7 +68,7 @@ await step(page, 'server-views', async () => {
   await live.getByRole('button', { name: 'Report downtime for CT-1' }).click();
   await page.waitForTimeout(500);
   await audit('server · version history + downtime form open');
-  await live.getByRole('button', { name: 'Inject Emergency' }).click();
+  await live.getByRole('button', { name: 'Register emergency' }).click();
   const em = page.getByRole('dialog').filter({ hasText: 'Register Emergency' });
   await em.getByRole('radio', { name: /Pre-alert \(on the way\)/ }).click();
   await em.getByText('AI recommended').waitFor({ timeout: 30000 });
@@ -85,11 +86,21 @@ await step(page, 'server-views', async () => {
   await page.getByRole('button', { name: 'Sign out' }).click();
 });
 
+/** An API caller for one user. A browser sign-out of the same user revokes its token: it signs in again once. */
 async function apiAs(user) {
-  const r = await fetch(new URL('api/v1/auth/login', BASE), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: user, password: PW }) });
-  const token = (await r.json()).access_token;
-  return (method, path, body) =>
+  const signIn = async () => {
+    const r = await fetch(new URL('api/v1/auth/login', BASE), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: user, password: PW }) });
+    return (await r.json()).access_token;
+  };
+  let token = await signIn();
+  const send = (method, path, body) =>
     fetch(new URL(`api/v1/${path}`, BASE), { method, headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: body ? JSON.stringify(body) : undefined });
+  return async (method, path, body) => {
+    const r = await send(method, path, body);
+    if (r.status !== 401) return r;
+    token = await signIn();
+    return send(method, path, body);
+  };
 }
 
 await step(page, 'manager-views', async () => {
@@ -118,14 +129,72 @@ await step(page, 'manager-views', async () => {
   }
 });
 
+// Stage 0–1 views: the referral message and reply dialogs, the case (readiness card, timeline), the department
+// rules and referral measures, and the printable downtime list (rendered with print media).
+await step(page, 'referral-views', async () => {
+  const a = await apiAs('coordinator.a');
+  const b = await apiAs('coordinator.b');
+  await (await apiAs('radtech'))('POST', 'simulation/pause');
+  try {
+    const made = await (await a('POST', 'transfers', { referring_code: 'HOSP-A', protocol: 'cta', contrast: true, urgency: 'urgent' })).json();
+    ok((await b('POST', `transfers/${made.id}/accept`, { accepting_physician: 'Dr. Audit (synthetic)' })).status === 200, `${made.code} accepted for the audit`);
+    const login = async (user) => {
+      await signIn.waitFor({ timeout: 10000 });
+      await signIn.getByLabel('Username').fill(user);
+      await signIn.getByLabel('Password').fill(PW);
+      await signIn.getByRole('button', { name: 'Sign in' }).click();
+      await page.getByRole('button', { name: 'Sign out' }).waitFor({ timeout: 20000 });
+    };
+    const live = page.locator('#panel-live');
+    await login('coordinator.b');
+    await live.getByRole('tab', { name: new RegExp(made.code) }).click();
+    await live.getByRole('button', { name: 'Send what we need' }).click();
+    const send = page.getByRole('dialog').filter({ hasText: 'Message to the referring hospital' });
+    // the message loads after the dialog opens: audit once it is in (and Copy / Mark as sent are enabled)
+    await page.waitForFunction(() => (document.querySelector('[role="dialog"] textarea')?.value ?? '').length > 0, null, { timeout: 15000 });
+    await send.getByRole('button', { name: 'Mark as sent' }).and(page.locator(':enabled')).waitFor({ timeout: 10000 });
+    await audit('server · referral message dialog', '[role="dialog"]');
+    await send.getByRole('button', { name: 'Close dialog' }).click();
+    await live.getByRole('button', { name: 'Paste reply' }).click();
+    const paste = page.getByRole('dialog').filter({ hasText: 'Paste the reply from the referring hospital' });
+    await paste.getByLabel('Reply text').fill(`${made.code}\nน้ำหนัก: 72 กก.\nเคยแพ้/มีปฏิกิริยาต่อสารทึบรังสี: ไม่ทราบ`);
+    await paste.getByRole('button', { name: 'Read reply' }).click();
+    await paste.getByRole('checkbox', { name: 'Use Weight' }).waitFor({ timeout: 15000 });
+    await audit('server · pasted reply read, before saving', '[role="dialog"]');
+    await paste.getByRole('button', { name: 'Close dialog' }).click();
+    await live.getByRole('button', { name: `Open case ${made.code}` }).click();
+    const card = page.getByRole('dialog').filter({ hasText: `Patient ${made.code}` });
+    await card.getByRole('button', { name: 'Add — Weight' }).click();
+    await card.getByLabel('Weight (kg)').waitFor({ timeout: 10000 });
+    await audit('server · case dialog (readiness card with a form open, timeline)', '[role="dialog"]');
+    await card.getByRole('button', { name: 'Close dialog' }).click();
+    await page.getByRole('button', { name: 'Sign out' }).click();
+
+    await login('radiologist');
+    await live.getByText('Department rules', { exact: true }).click();
+    await live.getByText('Referral measures', { exact: true }).click();
+    await live.getByText(/Example defaults|Saved by the department/).first().waitFor({ timeout: 15000 });
+    await audit('server · live view with department rules and referral measures open');
+    await page.evaluate(() => { window.print = () => {}; });
+    await page.getByRole('button', { name: 'Print downtime list' }).click();
+    await page.emulateMedia({ media: 'print' });
+    await page.locator('.downtime-print').getByText('Downtime list — CT department').waitFor({ timeout: 10000 });
+    await audit('server · printable downtime list (print media)', '.downtime-print');
+    await page.emulateMedia({ media: 'screen' });
+    await page.getByRole('button', { name: 'Sign out' }).click();
+  } finally {
+    await (await apiAs('radtech'))('POST', 'simulation/start');
+  }
+});
+
 await step(page, 'demo-views', async () => {
   await signIn.waitFor({ timeout: 10000 });
   await signIn.getByRole('button', { name: 'Continue with offline demo' }).click();
   const live = page.locator('#panel-live');
-  await live.getByRole('button', { name: 'Inject Emergency' }).waitFor({ timeout: 10000 });
+  await live.getByRole('button', { name: 'Register emergency' }).waitFor({ timeout: 10000 });
   await audit('demo · live orchestrator');
   await live.getByRole('button', { name: 'Pause' }).click();
-  await live.getByRole('button', { name: 'Inject Emergency' }).click();
+  await live.getByRole('button', { name: 'Register emergency' }).click();
   await page.getByRole('dialog').waitFor({ timeout: 5000 });
   await audit('demo · emergency approval dialog');
   await page.keyboard.press('Escape');

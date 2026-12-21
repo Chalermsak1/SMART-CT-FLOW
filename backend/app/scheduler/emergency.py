@@ -168,17 +168,18 @@ def analyse(job: Job, machines: dict[str, MachineState], now: float, *, ahead: l
         rationale.append("both rooms are free; transport, setup and readiness decide")
     elif abs(b.available_at - a.available_at) > threshold or (a_busy != b_busy):
         case = "case1"
-        rationale.append(f"Case 1: {a.machine_id} is free {b.available_at - a.available_at:.1f} min earlier than {b.machine_id}")
+        rationale.append(f"{a.machine_id} frees up {b.available_at - a.available_at:.1f} min sooner than {b.machine_id}")
     else:
         case = "case2"
         rationale.append(
-            f"Case 2: both rooms busy, finishing within {abs(b.available_at - a.available_at):.1f} min "
-            f"(similarity threshold {threshold:.1f} min)")
+            f"both rooms are busy and finish within {abs(b.available_at - a.available_at):.1f} min "
+            f"(within {threshold:.1f} min of each other)")
         for o in (a, b):
             rationale.append(
-                f"{o.machine_id}: remaining scan {o.remaining_scan_min:.1f} min, total P50 {o.remaining_total_p50:.1f} / "
-                f"P90 {o.remaining_total_p90:.1f} min, changeover {o.changeover_min:.1f}, transport {o.transport_min:.1f}, "
-                f"in-room setup {o.in_room_setup_min:.1f}, staff {'ready' if o.staff_ready else 'not ready'}")
+                f"{o.machine_id}: remaining scan {o.remaining_scan_min:.1f} min, likely free in "
+                f"{o.remaining_total_p50:.1f} min (almost surely under {o.remaining_total_p90:.1f} min), "
+                f"changeover {o.changeover_min:.1f} min, transport {o.transport_min:.1f} min, "
+                f"in-room setup {o.in_room_setup_min:.1f} min, staff {'ready' if o.staff_ready else 'not ready'}")
     ranked = sorted(feas, key=lambda o: o.door_to_ct_p50)
     best = ranked[0]
     if len(ranked) > 1 and ranked[1].door_to_ct_p50 - best.door_to_ct_p50 <= TIE_TOLERANCE_MIN:
@@ -186,10 +187,10 @@ def analyse(job: Job, machines: dict[str, MachineState], now: float, *, ahead: l
         tied.sort(key=lambda o: (round(o.door_to_ct_p90, 1), o.changeover_min, o.door_to_ct_p50))
         winner = tied[0]
         rationale.append(
-            f"door-to-CT within {TIE_TOLERANCE_MIN:.0f} min tie tolerance "
-            f"({', '.join(f'{o.machine_id} {o.door_to_ct_p50:.1f}' for o in tied)}); "
-            f"tie broken by operational readiness (P90 {winner.door_to_ct_p90:.1f} min) then changeover cost")
+            f"door-to-CT estimates are within {TIE_TOLERANCE_MIN:.0f} min "
+            f"({', '.join(f'{o.machine_id} {o.door_to_ct_p50:.1f} min' for o in tied)}); "
+            f"tie broken by room certainty (almost surely under {winner.door_to_ct_p90:.1f} min) then changeover time")
         best = winner
     else:
-        rationale.append(f"earliest feasible machine: {best.machine_id} (door-to-CT P50 {best.door_to_ct_p50:.1f} min)")
+        rationale.append(f"earliest compatible room: {best.machine_id} (likely door-to-CT {best.door_to_ct_p50:.1f} min)")
     return RoutingAnalysis(case, best.machine_id, rationale, opts, threshold, TIE_TOLERANCE_MIN)

@@ -60,8 +60,10 @@ accepted only with a clinical safety officer's agreement; 4 must be reduced; 5 u
 | H-16 | Simulated or offline-demo data taken for the real department | Major | 3 | **3** | Open: A-05 |
 | H-17 | The software is unavailable | Considerable | 3 | 2 | Deployer: A-09 |
 | H-18 | Proposals accepted without being checked (automation bias) | Major | 3 | **3** | Open: A-04, A-06 |
+| H-19 | Reported information mistaken for checked information | Major | 3 | **3** | Open: A-12 |
+| H-20 | A referral reply read wrongly or saved to the wrong patient | Major | 3 | 2 | Controlled; A-12 |
 
-Six hazards remain at 3 and block any clinical use until their actions are closed or a clinical safety officer
+Seven hazards remain at 3 and block any clinical use until their actions are closed or a clinical safety officer
 accepts them.
 
 ## Hazards
@@ -169,8 +171,10 @@ accepts them.
     test).
   - The OPD or ward team of a booked patient moved by 10 minutes or more is notified
     (`test_versioning_approval.py::test_booked_patients_moved_ten_minutes_or_more_are_told`).
-  - Clinical priority is changed only by a radiologist (or administrator), with a reason
-    (`test_api_security.py::test_only_authorised_staff_set_clinical_priority_or_approve_an_emergency`).
+  - Clinical priority is changed only by a radiologist (or administrator), with a reason, and is never assigned
+    automatically from referral urgency or patient category
+    (`test_api_security.py::test_only_authorised_staff_set_clinical_priority_or_approve_an_emergency`,
+    `test_transfers.py::test_clinical_priority_is_never_assigned_automatically`).
   - A busy day is not crammed, and a list that does not fit says when it will end
     (`test_benefit.py::test_a_busy_day_is_not_booked_so_tight_that_routine_waits_double`,
     `test_department_hours.py::test_a_day_that_does_not_fit_tells_the_approver_when_its_plan_ends`).
@@ -194,7 +198,15 @@ accepts them.
   - eGFR from a referral is read under every common LOINC code
     (`test_fhir.py::test_eGFR_is_read_under_every_common_LOINC_code`).
 - **Hospital controls.** The radiographer's contrast screen before injection; the software is not the check.
-- **Gaps.** The stroke default is our assumption, not the hospital's policy (A-07).
+  - What each pathway waits for (a kidney result; items reported, or checked against the original) is the
+    department's rule, set by a radiologist and audited with the values before and after; it applies to patients
+    registered after the change, and a later change never turns an item that was not awaited into "ready"
+    (`test_department_rules.py::test_radiologist_changes_a_pathway_rule_and_it_applies_to_new_cases`,
+    `test_department_rules.py::test_rule_change_is_audited_with_before_and_after`,
+    `test_department_rules.py::test_only_department_settings_holders_edit_rules`).
+  - Until the department saves its own rules the screen says the defaults are examples it must confirm
+    (`test_department_rules.py::test_default_rules_reproduce_current_behaviour`).
+- **Gaps.** The defaults, including the stroke pathway's, are our assumption until the hospital confirms them (A-07).
 - **Risk.** Major; medium → low. Residual **3**.
 
 ### H-08 Room-time predictions wrong, or their ranges too narrow
@@ -223,7 +235,10 @@ accepts them.
   - CT-ready time is arrival plus the department's own preparation
     (`test_predictions.py::test_eta_ct_ready_is_arrival_plus_internal_prep`), and each ETA says where its speed
     comes from (`test_empirical_profiles.py::test_eta_note_names_the_source_of_its_base_speed`).
-  - An ETA update re-plans (`test_scenarios_engine.py::test_delayed_transfer_scenario_updates_eta`); an accepted
+  - An ETA update re-plans (`test_scenarios_engine.py::test_delayed_transfer_scenario_updates_eta`); manual ETA
+    updates, manual arrival and cancellation with a reason are supported, with happened-at separated from
+    recorded-at (`test_transfers.py::test_transfer_manual_eta_manual_arrival_and_cancel`,
+    `test_transfers.py::test_happened_at_is_separated_from_recorded_at`); an accepted
     transfer is never left out of the queue
     (`test_transfers.py::test_accepted_transfer_is_not_orphaned_when_its_proposal_expires`).
 - **Gaps.** The ETA model is not calibrated: in the simulation its P80 held for 71% of transfers (A-02). No GPS.
@@ -294,7 +309,13 @@ accepts them.
   - Role-based permissions, with denials audited (`test_api_security.py::test_role_permissions`); clinical
     priority and emergency approval refused to other roles
     (`test_api_security.py::test_only_authorised_staff_set_clinical_priority_or_approve_an_emergency`).
-  - Every decision audited with user and role (`test_api_security.py::test_audit_trail_records_decisions`);
+  - Every decision audited with user and role in an append-only audit trail that blocks ORM and SQL updates/deletes
+    (`test_api_security.py::test_audit_trail_records_decisions`,
+    `test_api_security.py::test_audit_log_is_append_only_across_orm_sql_and_api`; on PostgreSQL, whether the database
+    was migrated or created, `test_schema_upgrade.py::test_audit_log_is_append_only_on_postgres_whether_migrated_or_created`,
+    which runs only against a disposable PostgreSQL and was run on 20 Dec 2026);
+    referral acceptance is restricted to receiving-hospital staff and requires a named deciding physician
+    (`test_transfers.py::test_only_receiving_hospital_staff_may_accept_and_must_name_deciding_physician`);
     analysts see no clinical fields (`test_api_security.py::test_clinical_fields_redacted_for_analyst`).
   - The session cookie is out of reach of page scripts, changes need its CSRF token, the WebSocket refuses
     tokens in the URL and invalid tokens
@@ -305,9 +326,15 @@ accepts them.
   - A production server refuses to start with the published demo password or without a token secret of at
     least 32 characters; secrets come from the environment
     (`test_api_security.py::test_production_refuses_the_published_password_and_a_missing_or_short_secret`).
-- **Gaps.** Signing out clears the cookie (`test_cookie_session.py::test_logout_clears_the_cookie`) but does not
-  revoke the token, which stays valid for up to 8 hours; no second factor (A-03). The radiographer role and the
-  administrator can approve, whatever the department's policy (A-04).
+  - Signing out ends every session of that user on the server, by bearer token or cookie: a copied cookie or a token
+    left on a shared computer stops working (`test_signout.py::test_logout_revokes_the_token_everywhere`,
+    `test_signout.py::test_cookie_logout_revokes_the_cookie_session`). The sign-out is audited
+    (`test_signout.py::test_logout_is_audited`).
+  - Shared computers sign themselves out after a period without activity that the department sets (5–120 minutes,
+    default 15), with a one-minute warning
+    (`test_signout.py::test_idle_signout_setting_is_bounded_audited_and_sent_to_every_user`, `useIdleSignOut.test.ts`).
+- **Gaps.** A session that is never signed out stays valid for up to 8 hours; no second factor for approvers
+  (A-03). The radiographer role and the administrator can approve, whatever the department's policy (A-04).
 - **Risk.** Major; medium → low. Residual **3**.
 
 ### H-15 Shadow Mode output applied, or taken for the live plan
@@ -324,16 +351,29 @@ accepts them.
 - **Effect.** Staff act on a queue that is not their department's.
 - **Software controls.** The interface labels the offline demo (checked by `e2e/demo.e2e.mjs`), shows a
   *Synthetic data* badge and says the server runs a simulated clock.
-- **Gaps.** Labels are not enough for clinical use. A clinical build must not contain the offline demo, the
-  simulation controls or the simulated clock (A-05).
-- **Risk.** Major; medium → medium. Residual **3** until A-05.
+  - A clinical build (`npm run build:clinical` with `SMARTCT_CLINICAL_MODE=true` on the server) has no offline demo,
+    no simulation or traffic controls, no demo accounts and no Digital Twin tab; when the server cannot be reached
+    it says so instead of showing a demo (`src/lib/build.test.tsx`). The server refuses the clock, scenario and
+    traffic controls (`test_clinical_mode.py::test_simulation_controls_refused_in_clinical_mode`,
+    `test_clinical_mode.py::test_traffic_report_refused_in_clinical_mode`), will not start with the published
+    password, and runs the clock at real speed
+    (`test_clinical_mode.py::test_clinical_mode_refuses_the_published_password_and_runs_the_clock_at_real_speed`).
+- **Gaps.** The clinical build still runs the synthetic day: patients, arrivals and scan ends are simulated, and the
+  clock is the simulated clock running at real speed. Running on the real clock with events entered by staff or
+  reported by the scanners is Stage 2 (A-05).
+- **Risk.** Major; medium → low for the controls and the offline demo. Residual **3** until A-05 is finished.
 
 ### H-17 The software is unavailable
 
 - **Causes.** Server, database or network failure; an update.
 - **Software controls.** It does not control scanners, so scanning goes on without it; state is kept in the
   database and the plan is versioned.
-- **Hospital controls.** A downtime procedure: the paper or RIS list, and the phone fast-track (A-09).
+- **Software controls (added).** A printable downtime list: each room's approved queue in order, the incoming
+  referrals and pre-alerts with ETA and its source, blank columns for arrival, scan start and initials, stamped
+  with the time it was printed. It prints from the last list the browser received, so it still works when the
+  server has just gone down (`src/components/backend/DowntimeSheet.test.tsx`).
+- **Hospital controls.** A downtime procedure: the paper or RIS list, and the phone fast-track (A-09). Printing the
+  list at the start of each shift, and who keeps it, is the department's decision.
 - **Risk.** Considerable; medium → low with A-09. Residual 2.
 
 ### H-18 Proposals accepted without being checked (automation bias)
@@ -350,27 +390,90 @@ accepts them.
 - **Gaps.** Acceptance, override and time-to-approval are not measured, so over-reliance cannot be seen (A-06).
 - **Risk.** Major; medium → medium. Residual **3**.
 
+### H-19 Reported information mistaken for checked information
+
+- **Causes.** An answer passed on by phone, LINE or the crew is taken as the referral paper's; "not known" read
+  as "no"; a correction after arrival missed.
+- **Effect.** Contrast given to a patient with a reaction or kidney disease nobody confirmed.
+- **Software controls.**
+  - Every readiness item starts as *Not known*, and an answer of "not known" is kept as such, never stored or
+    shown as "no" (`test_readiness_facts.py::test_every_item_starts_not_known`,
+    `test_readiness_facts.py::test_unknown_answer_stays_not_known_and_never_no`).
+  - Each item says whether it was reported (by which channel, who entered it, when it happened and when it was
+    entered) or checked against the original, and who checked it
+    (`test_readiness_facts.py::test_report_then_check_moves_reported_to_checked_and_records_who`).
+  - A checked item is never overwritten by a later report; a difference keeps both values, uses the original's,
+    and alerts the radiologists (`test_readiness_facts.py::test_report_never_overwrites_a_checked_value`,
+    `test_readiness_facts.py::test_differs_keeps_both_values_and_notifies_radiologists`).
+  - A "yes" to a contrast reaction or kidney disease keeps the contrast screen open until a radiologist
+    acknowledges it (`test_readiness_facts.py::test_yes_answer_holds_screening_until_radiologist_acknowledges`).
+  - The department can require items to be checked against the original before they count
+    (`test_readiness_facts.py::test_hold_until_checked_keeps_tasks_pending_until_checked`); the card never
+    undoes or overrides a task a person completed or waived
+    (`test_readiness_facts.py::test_sync_never_overrides_a_task_completed_by_a_person`).
+  - Only nurses, radiographers and radiologists check; only radiologists acknowledge and decide
+    (`test_readiness_facts.py::test_nurse_checks_but_cannot_decide_and_coordinator_reports_but_cannot_check`);
+    every change is in the append-only audit
+    (`test_readiness_facts.py::test_case_audit_lists_every_fact_change_in_order`), and a case's history shows only
+    rows written since that case existed, so a new case that reuses a reset day's id never shows the old case's
+    reports (`test_readiness_facts.py::test_a_new_day_never_lends_a_wiped_cases_history_to_a_new_case`).
+  - Disabling, one at a time, the no-overwrite rule, keeping both values, "not known" never becoming "no", the
+    acknowledgement hold, the checked-only rule and leaving people's tasks alone made each one's test fail
+    (mutation check, 20 Dec 2026).
+  - States are shown with words and an icon, never colour alone (`CaseDialog.test.tsx`).
+- **Hospital controls.** The radiographer's contrast screen before injection; the software is not the check.
+- **Gaps.** Whether staff read the states correctly under pressure is untested (A-12).
+- **Risk.** Major; medium → low with A-12. Residual **3** until A-12.
+
+### H-20 A referral reply read wrongly or saved to the wrong patient
+
+- **Causes.** A reply pasted into the wrong case; a line left with its choices read as an answer; a typo read as a
+  value.
+- **Effect.** Another patient's answers, or a wrong value, on the readiness card.
+- **Software controls.**
+  - The reply is read by fixed rules, never by AI, and the referral code on its first line must match the case:
+    otherwise nothing is saved (`test_handshake.py::test_reply_for_another_patient_is_refused_and_nothing_saved`,
+    `test_reply_parser.py::test_no_code_or_garbage_reads_as_nothing`).
+  - A line still showing its choices, or an impossible number, is left blank rather than guessed
+    (`test_reply_parser.py::test_a_line_left_as_choices_is_not_an_answer`,
+    `test_reply_parser.py::test_impossible_numbers_are_left_blank_not_clamped`).
+  - Reading saves nothing; each item read is shown beside its tick box (ticked by default; an item that could not
+    be read cannot be ticked) and only the items left ticked are saved, as *reported by LINE*, never as checked
+    (`test_handshake.py::test_preview_reads_without_saving`,
+    `test_handshake.py::test_only_confirmed_fields_are_saved_as_reported_from_line`,
+    `test_handshake.py::test_confirming_a_field_that_could_not_be_read_is_refused`).
+  - The message names the patient only by the referral code
+    (`test_handshake.py::test_message_uses_referral_code_not_patient_identity`).
+  - Disabling the code match, or saving every read item instead of the ticked ones, made the tests above fail
+    (mutation check, 20 Dec 2026).
+- **Hospital controls.** The check against the original document on arrival (H-19).
+- **Gaps.** Real replies may not follow the form; how often is unknown until the observation month
+  ([OBSERVATION_PROTOCOL.md](OBSERVATION_PROTOCOL.md)) and the usability test (A-12).
+- **Risk.** Major; medium → low. Residual 2.
+
 ## Open actions
 
 | ID | Action | Hazards | Owner |
 |---|---|---|---|
 | A-01 | Escalate an emergency routing not approved within a set time: repeat the alert, offer a second approver, show a timer on the board | H-01, H-13 | Developer |
 | A-02 | Alert when prediction error, bias or P80/P90 coverage drifts, per room, protocol and time of day; calibrate the transfer ETA model | H-08, H-09 | Developer |
-| A-03 | Revoke sessions on the server at sign-out; shorter sessions and a second factor for approvers | H-14 | Developer |
+| A-03 | Shorter sessions and a second factor for approvers (server-side sign-out and idle sign-out are done) | H-14 | Developer |
 | A-04 | Let the department choose which roles, or named people, may approve | H-14, H-18 | Developer, hospital |
-| A-05 | A clinical build without the offline demo, simulation controls and simulated clock, running on the real clock | H-16 | Developer |
+| A-05 | Run the clinical build on the real clock with events from staff and scanners (the build without the offline demo, simulation controls and demo accounts is done) | H-16 | Developer |
 | A-06 | Record acceptance, rejection, override and time to approval, and report them | H-01, H-18 | Developer |
-| A-07 | The hospital confirms the readiness rules, including the stroke pathway's eGFR default | H-07 | Hospital |
+| A-07 | The hospital confirms the readiness rules, including the stroke pathway's eGFR default, on the department rules page (the page exists; the confirmation is the hospital's) | H-07 | Hospital |
 | A-08 | Design how patient identity reaches the scanner through the RIS worklist | H-11 | Developer, hospital |
-| A-09 | A downtime procedure and an alert channel outside the browser, owned by the department | H-13, H-17 | Hospital |
+| A-09 | A written downtime procedure and an alert channel outside the browser, owned by the department (the printable list it can use exists) | H-13, H-17 | Hospital |
 | A-10 | A test for the approval refused when a patient started on another room after the preview | H-03 | Developer |
 | A-11 | Decide whether to limit how often and how far one booked patient is pushed back in a day | H-06 | Developer, hospital |
+| A-12 | Usability test round 2 with no safety errors ([USABILITY_TEST.md](USABILITY_TEST.md)): no "not known" saved as "no", no unchecked item marked checked, no wrong patient, no reply item saved without being read (if it happens, untick by default) | H-19, H-20 | Developer, hospital |
 
 ## Review
 
 | Date | Change | By |
 |---|---|---|
 | 17 Dec 2026 | First draft; tests added for H-04, H-06 and H-14 (two) | Development team |
+| 20 Dec 2026 | H-19 and H-20 added (readiness card, referral reply); A-03, A-05 narrowed; A-07, A-09 updated; H-07, H-14, H-16, H-17 controls added | Development team |
 
 Next review: when an open action closes, when a feature changes a hazard's causes or controls, and before any
 use outside the synthetic demo. A hospital's clinical safety officer signs the version it accepts.

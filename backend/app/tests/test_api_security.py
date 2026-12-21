@@ -85,3 +85,120 @@ def test_production_refuses_the_published_password_and_a_missing_or_short_secret
     with pytest.raises(ValueError, match="at least 32"):
         Settings(**prod, jwt_secret="too-short", demo_password=own)
     assert Settings(**prod, jwt_secret="p" * 40, demo_password=own).environment == "production"
+
+
+def test_referring_coordinator_sees_only_own_referrals_pdpa(day, api, client, tokens):
+    """PDPA minimum-necessary: Hospital A's coordinator sees only Hospital A's referrals, never Hospital B's CT queue."""
+    # Ensure at least one Hospital A and one Hospital C referral exist.
+    tr_a = api("coordinator.a", "POST", "transfers", json={
+        "referring_code": "HOSP-A", "protocol": "brain", "contrast": False, "urgency": "urgent", "departure_in_min": 10,
+    })
+    assert tr_a.status_code == 201, tr_a.text
+    tr_c = api("coordinator.b", "POST", "transfers", json={
+        "referring_code": "HOSP-C", "protocol": "chest", "contrast": False, "urgency": "urgent", "departure_in_min": 10,
+    })
+    assert tr_c.status_code == 201, tr_c.text
+
+    # Snapshot is strictly scoped to Hospital A's referrals.
+    snap = api("coordinator.a", "GET", "queue/snapshot").json()
+    assert snap["scope"] == "referring"
+    assert snap["machines"] == [] and snap["queue"] == {}
+    assert snap["prep"]["upcoming"] == [] and snap["emergencies"] == [] and snap["schedule"]["pending"] == []
+    assert snap["transfers"] and all(t["referring"]["code"] == "HOSP-A" for t in snap["transfers"])
+
+    # Hospital B's internal queue, machines, emergencies, DICOM, shadow, analytics and schedule plans are blocked.
+    for path in ("queue", "machines", "machines/CT-1", "emergencies", "scheduler/plans", "scheduler/plans/active",
+                 "dicom/status", "dicom/worklist", "shadow/results", "shadow/report", "analytics/kpis",
+                 "analytics/process-mining"):
+        assert api("coordinator.a", "GET", path).status_code == 403, path
+
+    # Operational event stream is strictly scoped to Hospital A's own transfer events.
+    ev_items = api("coordinator.a", "GET", "events?limit=50").json()["items"]
+    assert all(e["category"] == "transfer" for e in ev_items)
+    assert api("coordinator.a", "GET", "events?category=queue").json()["items"] == []
+
+    # Patients & examinations only return Hospital A's own patients.
+    hosp_a_id = tr_a.json()["referring"]["id"]
+    pats = api("coordinator.a", "GET", "patients?limit=200").json()["items"]
+    assert pats and all(p["hospital_id"] == hosp_a_id for p in pats)
+
+    # Transfers list only shows HOSP-A; accessing HOSP-C's transfer or accepting is forbidden.
+    trs = api("coordinator.a", "GET", "transfers?limit=200").json()["items"]
+    assert trs and all(t["referring"]["code"] == "HOSP-A" for t in trs)
+    assert api("coordinator.a", "GET", f"transfers/{tr_c.json()['id']}").status_code == 403
+    assert api("coordinator.a", "POST", f"transfers/{tr_a.json()['id']}/accept",
+               json={"accepting_physician": "Dr. Referring"}).status_code == 403
+    assert api("coordinator.a", "POST", "transfers", json={
+        "referring_code": "HOSP-C", "protocol": "brain", "contrast": False,
+    }).status_code == 403
+    # FHIR R4 resources belonging to Hospital C are also blocked to Hospital A's coordinator.
+    assert api("coordinator.a", "GET", f"/fhir/r4/Task/{tr_c.json()['fhir_task_id']}").status_code == 403
+
+    # WebSocket snapshot is also strictly referral-scoped.
+    token_a = tokens["coordinator.a"]["Authorization"].split()[1]
+    with client.websocket_connect("/ws/operations") as ws:
+        ws.send_json({"type": "auth", "token": token_a})
+        assert ws.receive_json()["type"] == "hello"
+        ws_snap = ws.receive_json()
+        assert ws_snap["type"] == "snapshot"
+        assert ws_snap["data"]["scope"] == "referring"
+        assert ws_snap["data"]["machines"] == [] and ws_snap["data"]["queue"] == {}
+        assert all(t["referring"]["code"] == "HOSP-A" for t in ws_snap["data"]["transfers"])
+
+
+def test_audit_log_is_append_only_across_orm_sql_and_api(day, api, db):
+    """Referral P0 #5: AuditLog is strictly append-only — existing records cannot be overwritten or deleted."""
+    import pytest
+    from sqlalchemy import delete, select, text, update
+    from sqlalchemy.exc import IntegrityError
+
+    from app.models import AuditLog, ImmutableAuditLogError, User
+    from app.services.audit import audit
+
+    admin_user = db.scalars(select(User).where(User.username == "admin")).first()
+    entry = audit(db, user=admin_user, action="security.append_only_check", entity_type="system", entity_id="1",
+                  detail={"immutable": True})
+    db.commit()
+    entry_id = entry.id
+    original_action = entry.action
+
+    # 1. ORM update is rejected before flush/update.
+    row = db.get(AuditLog, entry_id)
+    row.action = "tampered.action"
+    with pytest.raises(ImmutableAuditLogError, match="append-only"):
+        db.commit()
+    db.rollback()
+
+    # 2. ORM delete is rejected before flush/delete.
+    row = db.get(AuditLog, entry_id)
+    db.delete(row)
+    with pytest.raises(ImmutableAuditLogError, match="append-only"):
+        db.commit()
+    db.rollback()
+
+    # 3. Bulk SQLAlchemy UPDATE bypassing the ORM unit-of-work is rejected by the DB trigger.
+    with pytest.raises(IntegrityError, match="append-only"):
+        db.execute(update(AuditLog).where(AuditLog.id == entry_id).values(action="tampered.sql").execution_options(synchronize_session=False))
+        db.commit()
+    db.rollback()
+
+    # 4. Bulk SQLAlchemy DELETE and raw SQL DELETE are rejected by the DB trigger.
+    with pytest.raises(IntegrityError, match="append-only"):
+        db.execute(delete(AuditLog).where(AuditLog.id == entry_id).execution_options(synchronize_session=False))
+        db.commit()
+    db.rollback()
+
+    with pytest.raises(IntegrityError, match="append-only"):
+        db.execute(text("DELETE FROM audit_logs WHERE id = :id"), {"id": entry_id})
+        db.commit()
+    db.rollback()
+
+    # 5. HTTP API exposes no update or delete endpoints on /audit.
+    assert api("admin", "DELETE", "audit").status_code == 405
+    assert api("admin", "PUT", "audit", json={}).status_code == 405
+    assert api("admin", "DELETE", f"audit/{entry_id}").status_code in (404, 405)
+
+    # Original record remains untouched.
+    db.expire_all()
+    kept = db.get(AuditLog, entry_id)
+    assert kept is not None and kept.action == original_action and kept.detail == {"immutable": True}

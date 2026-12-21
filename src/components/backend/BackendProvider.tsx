@@ -6,8 +6,10 @@ import type { OperationsSocket, SocketStatus } from '../../api/socket';
 import type { AuthUser, NotificationItem, OpEvent, Snapshot, WsMessage } from '../../api/types';
 import { BackendContext } from '../../hooks/useBackend';
 import type { BackendMode, BackendState } from '../../hooks/useBackend';
+import { useIdleSignOut } from '../../hooks/useIdleSignOut';
 import { useToast } from '../../hooks/useToast';
-import { shouldToast } from '../../lib/backendView';
+import { useT } from '../../i18n';
+import { PATIENT_AUDIENCES, notificationSubjectKey, shouldToast } from '../../lib/backendView';
 
 const POLL_MS = 5000;
 const PROBE_MS = 20000;
@@ -28,9 +30,13 @@ export function BackendProvider({ children }: { children: ReactNode }) {
   const sockRef = useRef<OperationsSocket | null>(null);
   const signedIn = useRef(false); // the socket reconnects only while a session is open
   const toastRef = useRef(toast);
+  const notifsRef = useRef<NotificationItem[]>([]);
   useEffect(() => {
     toastRef.current = toast;
   }, [toast]);
+  useEffect(() => {
+    notifsRef.current = notifications;
+  }, [notifications]);
 
   const acceptSnapshot = useCallback((s: Snapshot) => {
     setSnapshot((prev) => {
@@ -56,7 +62,7 @@ export function BackendProvider({ children }: { children: ReactNode }) {
     try {
       const page = await api.notifications(40);
       setNotifications(page.items);
-      setUnread(page.unread);
+      setUnread(page.staff_unread ?? page.unread);
     } catch {
       /* the bell keeps its last state */
     }
@@ -70,9 +76,16 @@ export function BackendProvider({ children }: { children: ReactNode }) {
         setSnapshot((prev) => (prev && !prev.events.some((x) => x.id === ev.id) ? { ...prev, events: [ev, ...prev.events].slice(0, 80) } : prev));
       } else if (m.type === 'notification') {
         const n = (m as { data: NotificationItem }).data;
-        setNotifications((xs) => [n, ...xs.filter((x) => x.id !== n.id)].slice(0, 60));
-        setUnread((u) => u + 1);
-        if (shouldToast(n)) toastRef.current.push({ tone: n.severity === 'critical' ? 'critical' : 'warning', title: n.title, message: n.body });
+        const key = notificationSubjectKey(n);
+        const dup = notifsRef.current.find((x) => x.id === n.id || notificationSubjectKey(x) === key);
+        const isNewUnread = (!dup || dup.read_at !== null) && !PATIENT_AUDIENCES.has(n.audience);
+        setNotifications((xs) => {
+          const prev = xs.find((x) => x.id === n.id || notificationSubjectKey(x) === key);
+          const merged = prev ? { ...n, occurrences: Math.max(n.occurrences, prev.occurrences) } : n;
+          return [merged, ...xs.filter((x) => x.id !== n.id && notificationSubjectKey(x) !== key)].slice(0, 60);
+        });
+        if (isNewUnread) setUnread((u) => u + 1);
+        if (shouldToast(n)) toastRef.current.push({ tone: n.severity === 'critical' ? 'critical' : 'warning', title: n.title, message: n.body, dedupKey: key, background: true });
       }
     },
     [acceptSnapshot],
@@ -202,6 +215,15 @@ export function BackendProvider({ children }: { children: ReactNode }) {
 
   const can = useCallback((perm: string) => !!user?.permissions.includes(perm), [user]);
 
+  // Shared computers: sign out after the department's idle time; the server also revokes the token on logout.
+  const { t } = useT();
+  const idleMin = mode === 'backend' && user ? (user.idle_signout_min ?? 15) : null;
+  const idleSignOut = useCallback(() => {
+    logout();
+    toastRef.current.push({ tone: 'info', title: t('idle.signedOut', { n: idleMin ?? 15 }) });
+  }, [logout, t, idleMin]);
+  const { secondsLeft } = useIdleSignOut(idleMin, idleSignOut);
+
   const value = useMemo<BackendState>(
     () => ({
       mode,
@@ -228,5 +250,14 @@ export function BackendProvider({ children }: { children: ReactNode }) {
     [mode, reachable, user, snapshot, receivedAt, socket, error, notifications, unread, login, logout, useDemo, probe, refresh, loadNotifications, markRead, can],
   );
 
-  return <BackendContext.Provider value={value}>{children}</BackendContext.Provider>;
+  return (
+    <BackendContext.Provider value={value}>
+      {children}
+      {secondsLeft != null && (
+        <div role="alert" className="fixed inset-x-0 bottom-4 z-50 mx-auto w-fit max-w-[92vw] rounded-2xl bg-ink px-4 py-2.5 text-[13.5px] font-medium text-white shadow-lg">
+          {t('idle.warning', { s: secondsLeft })}
+        </div>
+      )}
+    </BackendContext.Provider>
+  );
 }

@@ -114,14 +114,22 @@ class EtaPrediction:
 def predict_eta(*, now: float, distance_km: float, progress_km: float, departed_at: float | None,
                 planned_departure: float | None, arrived_at: float | None = None,
                 observed_speed_km_per_min: float | None = None, reported_delay_remaining_min: float = 0.0,
-                prep: InternalPrep) -> EtaPrediction:
+                prep: InternalPrep, manual_arrival_at: float | None = None) -> EtaPrediction:
     notes: list[str] = []
     base, basis = expected_speed_km_per_min(distance_km), _base_speed_label()
     if arrived_at is not None:
         ready = arrived_at + prep.total
         return EtaPrediction(now, "arrived", 0.0, 0.0, arrived_at, arrived_at, arrived_at,
                              ready, ready + 1.0, ready + 2.0, prep, ["patient arrived — CT-ready from internal prep"])
-    if departed_at is None:
+    if manual_arrival_at is not None:
+        remaining = distance_km if departed_at is None else max(0.0, distance_km - progress_km)
+        phase = "not_departed" if departed_at is None else "en_route"
+        p50 = max(now, manual_arrival_at)
+        travel = max(0.0, p50 - now)
+        speed = (remaining / travel) if travel > 0.5 and remaining > 0 else base
+        sigma = 1.0 + 0.10 * travel
+        notes.append("manual ETA reported by staff")
+    elif departed_at is None:
         start = max(now, planned_departure if planned_departure is not None else now)
         travel = distance_km / base + distance_km * TRAFFIC_ALLOWANCE_MIN_PER_KM
         speed = base
@@ -129,6 +137,7 @@ def predict_eta(*, now: float, distance_km: float, progress_km: float, departed_
         notes.append(f"not yet departed — ETA from planned departure and {basis} ({base * 60:.0f} km/h)")
         sigma = 2.0 + 0.12 * travel
         phase = "not_departed"
+        p50 = start + travel
     else:
         remaining = max(0.0, distance_km - progress_km)
         speed = base
@@ -144,7 +153,7 @@ def predict_eta(*, now: float, distance_km: float, progress_km: float, departed_
         sigma = 0.6 + 0.10 * travel
         start = now
         phase = "en_route"
-    p50 = start + travel
+        p50 = start + travel
     low = max(now, p50 - 1.0 * sigma)
     high = p50 + 1.6 * sigma  # right-skewed: delays are more likely than early arrival
     prep_sigma = 0.25 * prep.total

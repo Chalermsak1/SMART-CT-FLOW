@@ -218,6 +218,30 @@ def test_targets_count_todays_emergencies_against_the_department_settings(quiet_
     assert t["ct_within_met"] == sum(1 for d in done if d <= 60)
 
 
+def test_unknown_readiness_is_treated_as_unconfirmed_pending_not_ready(quiet_day, api):
+    """Not known (null) readiness must never be recorded as ready — it stays pending until confirmed."""
+    case = _create(api, emergency_type="pulmonary_embolism", iv_in_situ=None, contrast_screened=None,
+                   egfr_available=None)
+    items = _items(case)
+    for kind in ("iv_cannulation", "screening", "lab_egfr"):
+        assert items[kind]["state"] == "pending", kind
+        assert "not yet confirmed" in (items[kind]["note"] or ""), kind
+    expected_prep = C.PREP["iv_cannulation"][0] + C.PREP["screening"][0] + C.PREP["lab_egfr"][0]
+    assert case["ed_readiness_min"] == pytest.approx(expected_prep)
+
+
+def test_emergency_notifications_use_plain_language_never_raw_both_idle(engine, api, db):
+    """When both CT rooms are idle, notifications and events must say so in plain words, not raw 'both_idle'."""
+    seed("normal", start=460)  # 07:40 before scheduled scans start, so both rooms are genuinely idle
+    case = _create(api, emergency_type="stroke", iv_in_situ=True, contrast_screened=True, egfr_available=True)
+    assert case["case_type"] == "both_idle"
+    db.expire_all()
+    notes = db.scalars(select(Notification).where(Notification.kind == "emergency.awaiting_approval")).all()
+    assert notes
+    assert all("both_idle" not in n.body for n in notes)
+    assert any("both CT rooms free" in n.body for n in notes)
+
+
 def test_department_settings_are_validated_versioned_and_restricted(engine, api):
     s = api("nurse", "GET", "department/settings").json()
     assert s["opening"] == "08:00" and s["closing"] == "20:00" and s["door_to_ct_target_min"] == 25

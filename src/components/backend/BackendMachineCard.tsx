@@ -104,10 +104,10 @@ function QueueRow({ q, t }: { q: QueueItem; t: number }) {
       <span className="font-mono font-semibold text-ink">{q.pseudo_id}</span>
       <span className={cn('rounded px-1 py-px text-[9.5px] font-semibold ring-1 ring-inset', CLASS_TONE[CATEGORY_CLASS[q.category]])}>{CATEGORY_CLASS[q.category]}</span>
       <span className="truncate text-ink-2">{examLabel(q)}</span>
-      {q.lane_assist && <Badge tone="teal">lane assist</Badge>}
+      {q.lane_assist && <Badge tone="teal">moved from other room</Badge>}
       {!q.is_emergency && <PriorityControl examId={q.exam_id} pseudoId={q.pseudo_id} priority={q.priority} />}
-      <span className="num ml-auto shrink-0 text-muted" title={`Predicted room occupancy P50 ${fixed(q.est_p50)} / P90 ${fixed(q.est_p90)} min`}>
-        {ready ? <span className="font-medium text-success">ready</span> : q.arrived === null ? 'not arrived' : 'in prep'} · start ~{q.projected_start !== null ? clock(q.projected_start) : '—'} · {fixed(q.est_p50, 0)}–{fixed(q.est_p90, 0)}m
+      <span className="num ml-auto shrink-0 text-muted" title={`Likely room time ${fixed(q.est_p50)} min (almost surely under ${fixed(q.est_p90)} min)`}>
+        {ready ? <span className="font-medium text-success">ready</span> : q.arrived === null ? 'not arrived' : 'in prep'} · start ~{q.projected_start !== null ? clock(q.projected_start) : '—'} · {fixed(q.est_p50, 0)}–{fixed(q.est_p90, 0)} min
       </span>
     </li>
   );
@@ -141,8 +141,8 @@ export function BackendMachineCard({ m, queue, utilization, t, dicom }: { m: Mac
             {m.status === 'maintenance' ? 'Maintenance' : 'Down'}
           </Badge>
         ) : (
-          <Badge tone="teal" icon={Sparkles} className="shrink-0" title="Eligible queued patients may move to the other scanner (with approval)">
-            Dynamic Assist Enabled
+          <Badge tone="teal" icon={Sparkles} className="shrink-0" title="Eligible waiting patients can move between CT rooms when approved">
+            Can share queue
           </Badge>
         )}
       </div>
@@ -165,7 +165,7 @@ export function BackendMachineCard({ m, queue, utilization, t, dicom }: { m: Mac
 
       <div className={cn('mt-3 rounded-2xl p-4', cur ? (isEmergency ? 'bg-red-50/70' : 'bg-canvas') : 'bg-canvas/60')}>
         {cur ? (
-          <div className="flex items-start justify-between gap-4">
+          <div className="flex flex-wrap items-start justify-between gap-3 sm:flex-nowrap sm:gap-4">
             <div className="min-w-0">
               <div className="eyebrow">Current patient</div>
               <div className="mt-1 flex items-baseline gap-2">
@@ -179,13 +179,13 @@ export function BackendMachineCard({ m, queue, utilization, t, dicom }: { m: Mac
             </div>
             <div className="shrink-0 text-right">
               <div className="num text-[30px] font-semibold leading-none tracking-[-0.02em] text-ink">{target !== null ? countdown(target - t) : '--:--'}</div>
-              <div className="mt-1 text-[11.5px] text-muted">{m.phase === 'turnover' ? 'until room ready' : 'until scan complete'} (P50)</div>
+              <div className="mt-1 text-[11.5px] text-muted">{m.phase === 'turnover' ? 'likely until room ready' : 'likely until scan complete'}</div>
               <div className="num mt-2 text-[12px] text-ink-2">
-                Scan done <span className="font-semibold">{clock(cur.scan_end ?? cur.predicted_scan_end)}</span>
+                Scan done <span className="font-semibold">~{clock(cur.scan_end ?? cur.predicted_scan_end)}</span>
               </div>
               <div className="num text-[12px] text-ink-2">
-                Room ready <span className="font-semibold">{clock(cur.predicted_room_ready)}</span>
-                <span className="text-muted"> · P90 {clock(cur.predicted_room_ready_p90)}</span>
+                Room ready likely by <span className="font-semibold">{clock(cur.predicted_room_ready)}</span>
+                <span className="block text-[11px] text-muted">almost surely by {clock(cur.predicted_room_ready_p90)}</span>
               </div>
             </div>
           </div>
@@ -208,18 +208,18 @@ export function BackendMachineCard({ m, queue, utilization, t, dicom }: { m: Mac
 
       {cur && (
         <div className="mt-4">
-          <div className="mb-2 flex items-center justify-between">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
             <span className="eyebrow">Operational stages</span>
-            <span className="num text-[11px] text-subtle">Predicted room occupancy P50 {fixed(cur.est_p50)} · P90 {fixed(cur.est_p90)} min</span>
+            <span className="num text-[11px] text-subtle">Likely room time {fixed(cur.est_p50)} min (almost surely under {fixed(cur.est_p90)} min)</span>
           </div>
           <BackendStepper exam={cur} t={t} />
         </div>
       )}
 
       <div className="mt-4 border-t border-black/[0.06] pt-3.5">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
           <span className="eyebrow">{scannerDriven ? `Queue · approved schedule · ${m.scanner?.ae_title} worklist` : 'Queue · approved schedule'}</span>
-          <span className="num text-[11px] text-subtle">{waiting.length} waiting · free ~{clock(m.available_at)} (P90 {clock(m.available_p90)})</span>
+          <span className="num text-[11px] text-subtle">{waiting.length} waiting · likely free by {clock(m.available_at)}, almost surely by {clock(m.available_p90)}</span>
         </div>
         <ul className="mt-2 space-y-px">
           {waiting.length === 0 && <li className="py-3 text-center text-[12.5px] text-muted">No further patients assigned.</li>}
@@ -230,18 +230,33 @@ export function BackendMachineCard({ m, queue, utilization, t, dicom }: { m: Mac
         {waiting.length > 5 && <div className="mt-1 text-center text-[11px] text-subtle">+ {waiting.length - 5} more</div>}
       </div>
 
-      <div className="mt-3 flex justify-end gap-4 text-right">
-        <div>
-          <div className="num text-[15px] font-semibold text-ink">{m.completed_today}</div>
-          <div className="text-[10.5px] text-muted">scanned</div>
-        </div>
-        <div>
-          <div className="num text-[15px] font-semibold text-ink">{m.overflow_in}</div>
-          <div className="text-[10.5px] text-muted">overflow in</div>
-        </div>
-        <div>
-          <div className="num text-[15px] font-semibold text-ink">{pct(utilization)}</div>
-          <div className="text-[10.5px] text-muted">utilization</div>
+      <div className="mt-3 flex flex-wrap items-end justify-between gap-3">
+        <details className="text-[11px] text-subtle">
+          <summary className="cursor-pointer font-medium text-muted hover:text-ink">Details</summary>
+          <div className="num mt-1 space-y-0.5 pl-1">
+            <div>
+              Room free: P50 {clock(m.available_at)} / P90 {clock(m.available_p90)}
+              {cur ? ` · current exam P50 ${fixed(cur.est_p50)} / P90 ${fixed(cur.est_p90)} min` : ''}
+            </div>
+            <div>
+              Queue sharing (dynamic lane assist) enabled · {m.icu_capable ? 'ICU capable' : 'Standard mobility'}
+              {m.scanner?.ae_title ? ` · DICOM AE ${m.scanner.ae_title}` : ''}
+            </div>
+          </div>
+        </details>
+        <div className="ml-auto flex gap-4 text-right">
+          <div>
+            <div className="num text-[15px] font-semibold text-ink">{m.completed_today}</div>
+            <div className="text-[10.5px] text-muted">scanned</div>
+          </div>
+          <div>
+            <div className="num text-[15px] font-semibold text-ink">{m.overflow_in}</div>
+            <div className="text-[10.5px] text-muted">moved here</div>
+          </div>
+          <div>
+            <div className="num text-[15px] font-semibold text-ink">{pct(utilization)}</div>
+            <div className="text-[10.5px] text-muted">utilization</div>
+          </div>
         </div>
       </div>
     </Card>

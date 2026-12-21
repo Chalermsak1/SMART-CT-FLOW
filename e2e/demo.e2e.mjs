@@ -37,7 +37,7 @@ console.log('     ETA readings', eta(tr0), eta(tr1), (tr1.match(/Traffic Delay|E
 
 // 9. emergency injection
 await live.getByRole('button', { name: 'Pause' }).click();
-await live.getByRole('button', { name: 'Inject Emergency' }).click();
+await live.getByRole('button', { name: 'Register emergency' }).click();
 await page.waitForTimeout(400);
 const dlg = page.getByRole('dialog');
 ok(await dlg.isVisible(), 'emergency modal opened');

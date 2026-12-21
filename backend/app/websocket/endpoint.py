@@ -9,7 +9,10 @@ from urllib.parse import urlsplit
 
 import jwt
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from sqlalchemy import select
+from sqlalchemy.orm import selectinload
 
+from app.api.deps import referring_hospital_id
 from app.core.config import get_settings
 from app.core.permissions import audiences_for
 from app.core.security import decode_token
@@ -31,10 +34,14 @@ def _user_from_token(token: object) -> User | None:
     try:
         payload = decode_token(token)
         with SessionLocal() as db:
-            user = db.get(User, int(payload["sub"]))
-            if user is None or not user.is_active:
+            user = db.scalars(
+                select(User).where(User.id == int(payload["sub"])).options(selectinload(User.hospital))
+            ).first()
+            if user is None or not user.is_active or payload.get("tv", 0) != (user.token_version or 0):
                 return None
-            db.expunge(user)
+            # Access hospital before expunging so referring_hospital_id works outside the session.
+            _ = user.hospital
+            db.expunge_all()
             return user
     except (jwt.PyJWTError, KeyError, ValueError):
         return None
@@ -82,15 +89,17 @@ async def operations(ws: WebSocket, topics: str | None = None) -> None:
     if user is None and get_settings().ws_require_auth:
         await ws.close(code=4401, reason="authentication required")
         return
+    ref_hosp_id = referring_hospital_id(user) if user else None
     conn = Connection(ws=ws, user_id=user.id if user else None, role=user.role if user else None,
                       audiences=audiences_for(user.role) if user else {"public"},
-                      topics=set(topics.split(",")) if topics else {"*"})
+                      topics=set(topics.split(",")) if topics else {"*"},
+                      referring_hospital_id=ref_hosp_id)
     hub.add(conn)
     try:
         await ws.send_json({"type": "hello", "data": {"user": user.username if user else None,
                                                       "role": user.role if user else None,
                                                       "audiences": sorted(conn.audiences)}})
-        await _send_snapshot(ws)
+        await _send_snapshot(ws, ref_hosp_id)
         while True:
             raw = await ws.receive_text()
             with contextlib.suppress(ValueError, TypeError):
@@ -102,17 +111,17 @@ async def operations(ws: WebSocket, topics: str | None = None) -> None:
                     conn.topics = {str(t) for t in msg["topics"]} or {"*"}
                     await ws.send_json({"type": "subscribed", "data": sorted(conn.topics)})
                 elif kind == "snapshot":
-                    await _send_snapshot(ws)
+                    await _send_snapshot(ws, ref_hosp_id)
     except WebSocketDisconnect:
         pass
     finally:
         hub.remove(conn)
 
 
-async def _send_snapshot(ws: WebSocket) -> None:
+async def _send_snapshot(ws: WebSocket, ref_hosp_id: int | None = None) -> None:
     def build() -> dict:
         with SessionLocal() as db:
-            return snapshot(db, sim_now(db), project=False, clinical=False)
+            return snapshot(db, sim_now(db), project=False, clinical=False, referring_hospital_id=ref_hosp_id)
 
     data = await asyncio.to_thread(build)
     await ws.send_text(json.dumps({"type": "snapshot", "data": data}, default=str))

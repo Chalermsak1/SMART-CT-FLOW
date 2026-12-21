@@ -8,7 +8,7 @@ from dataclasses import asdict
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
-from app.api.deps import require
+from app.api.deps import require, require_department_staff
 from app.core.config import get_settings
 from app.core.errors import Conflict, NotFound
 from app.core.permissions import Perm
@@ -24,14 +24,24 @@ router = APIRouter(prefix="/analytics", tags=["analytics"])
 
 
 @router.get("/kpis")
-def kpis(db: Session = Depends(get_db), _: User = Depends(require(Perm.READ_OPERATIONS))) -> dict:
+def kpis(db: Session = Depends(get_db), user: User = Depends(require(Perm.READ_OPERATIONS))) -> dict:
+    require_department_staff(user)
     now = sim_now(db)
     return {"sim_minute": now.minute, "clock": now.label, **A.kpis(db, now)}
 
 
+@router.get("/referral-measures", summary="Today's referral measures from happened-at times (counts and minutes only)")
+def referral_measures(db: Session = Depends(get_db), user: User = Depends(require(Perm.RUN_ANALYTICS))) -> dict:
+    require_department_staff(user)
+    from app.services.referral_measures import referral_measures as measures
+
+    return measures(db, sim_now(db))
+
+
 @router.get("/process-mining", summary="Stage durations vs targets and bottleneck detection from event timestamps")
 def process_mining(window_min: float | None = Query(None, gt=0, le=24 * 60), category: str | None = None,
-                   db: Session = Depends(get_db), _: User = Depends(require(Perm.READ_OPERATIONS))) -> dict:
+                   db: Session = Depends(get_db), user: User = Depends(require(Perm.READ_OPERATIONS))) -> dict:
+    require_department_staff(user)
     now = sim_now(db)
     return A.process_mining(A.load_day(db, now), now, window_min=window_min, category=category)
 

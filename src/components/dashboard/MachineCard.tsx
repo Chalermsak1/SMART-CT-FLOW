@@ -107,8 +107,8 @@ export function MachineCard({ state, patients, t }: { state: MachineLiveState; p
             <div className="thai text-[12px] text-muted">{m.thaiLane}</div>
           </div>
         </div>
-        <Badge tone="teal" icon={Sparkles} className="shrink-0" title={`Can accept eligible overflow from ${m.acceptsOverflowFrom}`}>
-          Dynamic Assist Enabled
+        <Badge tone="teal" icon={Sparkles} className="shrink-0" title={`Can accept eligible waiting patients from ${m.acceptsOverflowFrom}`}>
+          Can share queue
         </Badge>
       </div>
 
@@ -200,7 +200,7 @@ export function MachineCard({ state, patients, t }: { state: MachineLiveState; p
           </div>
           <div>
             <div className="num text-[15px] font-semibold text-ink">{state.overflowIn}</div>
-            <div className="text-[10.5px] text-muted">overflow in</div>
+            <div className="text-[10.5px] text-muted">moved here</div>
           </div>
           <div>
             <div className="num text-[15px] font-semibold text-ink">{pct(state.utilization)}</div>

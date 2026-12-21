@@ -224,9 +224,11 @@ class Engine:
                 if ex.category == "TRANSFER":
                     tr = db.scalars(select(TransferCase).where(TransferCase.exam_id == ex.id)).first()
                     if tr is not None and tr.status == "arrived":
-                        tr.status, tr.ct_ready_at = "ct_ready", ex.ready_at
-                        log_event(db, day=now.day, sim_at=ex.ready_at, kind="transfer.ct_ready", category="transfer",
-                                  exam_id=ex.id, message=f"{tr.code} CT-ready (internal prep complete)")
+                        tr.status, tr.ct_ready_at, tr.ct_ready_recorded_at = "ct_ready", ex.ready_at, now.utc
+                        log_event(db, day=now.day, sim_at=ex.ready_at, recorded_at=now.utc, kind="transfer.ct_ready",
+                                  category="transfer", exam_id=ex.id,
+                                  message=f"{tr.code} CT-ready (internal prep complete)",
+                                  payload={"transfer_id": tr.id, "referring_hospital_id": tr.referring_hospital_id})
 
     def _start(self, db: Session, ctx: StepContext, st: SimState, m: CTMachine, q: QueueEntry, ex: ExaminationOrder,
                ets: dict, now: SimNow, tau: float, lane_assist: bool) -> ScanSession:
@@ -380,7 +382,7 @@ class Engine:
             if ex.is_emergency or ex.status != "ready" or ex.ready_at is None or now.minutes(ex.ready_at) > tau:
                 continue
             ok, _ = C.compatibility(spec, protocol=ex.protocol_code, contrast=ex.contrast, category=ex.patient.category,
-                                    mobility=ex.patient.mobility, weight_kg=ex.patient.weight_kg)
+                                    mobility=ex.patient.mobility, weight_kg=C.planning_weight(ex.patient.weight_kg))
             ps = now.minutes(q.projected_start_at) if q.projected_start_at else tau
             if ok and ps >= tau + C.LANE_TOLERANCE_MIN:
                 key = (ex.priority, ps)
@@ -446,7 +448,8 @@ class Engine:
         elif action == "transfer":
             tr = T.create_transfer(db, user=user("coordinator.a"), now=now, via="scenario", **args)
             if item.get("auto_accept"):
-                plan = T.accept(db, tr=tr, user=user("coordinator.b"), now=now)
+                plan = T.accept(db, tr=tr, user=user("coordinator.b"), now=now,
+                                accepting_physician="Dr. Somchai (synthetic)")
                 if item.get("auto_approve"):
                     S.approve(db, plan_id=plan.id, user=user("radtech"), expected_version=None, now=now,
                               comment="Synthetic history (seeded scenario)")
@@ -471,16 +474,16 @@ class Engine:
                 pending = [k.kind.replace("_", " ") for k in ex.prep_tasks if k.required and k.status != "done"]
                 what = "not yet arrived" if ex.status == "scheduled" else f"pending: {', '.join(pending) or 'checks'}"
                 notify(db, kind="prep.incomplete", audience="staff", severity="warning",
-                       title=f"{ex.patient.pseudo_id}: preparation incomplete — room slot in {max(0.0, ps - t):.0f} min",
-                       body=f"{q.machine_id} at ~{clock(ps)}; {what}. Consider calling the next ready patient.",
+                       title=f"{ex.patient.pseudo_id}: preparation incomplete for ~{clock(ps)} slot",
+                       body=f"{q.machine_id} around {clock(ps)}; {what}. Consider calling the next ready patient.",
                        dedup_key=f"prep:{ex.id}", sim_at=now.utc, exam_id=ex.id, window_min=90)
             planned = now.minutes(q.planned_start_at)
             if planned is not None and ex.category in ("OPD", "IPD") and ps - planned >= DELAY_NOTIFY_MIN:
-                bucket = int((ps - planned) // DELAY_NOTIFY_MIN)
+                delay_band = int((ps - planned) // DELAY_NOTIFY_MIN) * int(DELAY_NOTIFY_MIN)
                 notify(db, kind="appointment.delayed", audience="opd" if ex.category == "OPD" else "ipd",
-                       severity="warning", title=f"{ex.patient.pseudo_id}: CT running ~{ps - planned:.0f} min late",
+                       severity="warning", title=f"{ex.patient.pseudo_id}: CT running ~{delay_band}+ min late",
                        body=f"Expected room-in now ~{clock(ps)} on {q.machine_id} (was {clock(planned)}).",
-                       dedup_key=f"delay:{ex.id}:{bucket}", sim_at=now.utc, exam_id=ex.id, window_min=600)
+                       dedup_key=f"delay:{ex.id}", sim_at=now.utc, exam_id=ex.id, window_min=600)
 
     # ------------------------------------------------------------------ real-time loop -----
     def acquire_lease(self, db: Session, ttl_s: float = 15.0) -> bool:

@@ -5,6 +5,14 @@ import { renderWithBackend } from '../../test/render';
 import { PriorityControl } from './PriorityControl';
 
 describe('PriorityControl', () => {
+  it("starts its accessible name with the visible priority, outside brackets (WCAG 2.5.3 label in name)", () => {
+    renderWithBackend(<PriorityControl examId={42} pseudoId="P-7731" priority={3} />, { perms: ['exams:priority'] });
+    const chip = screen.getByRole('button', { name: /Set priority for P-7731/ });
+    const name = chip.getAttribute('aria-label') ?? '';
+    expect(name.startsWith(chip.textContent ?? '')).toBe(true);
+    expect(name.replace(/\([^()]*\)/g, '')).toContain('Routine');
+  });
+
   it('lets a radiologist change clinical priority with an audited reason', async () => {
     const set = vi.spyOn(api, 'setExamPriority').mockResolvedValue({});
     const { refresh, toasts } = renderWithBackend(<PriorityControl examId={42} pseudoId="P-7731" priority={3} />, { perms: ['exams:priority'] });
@@ -16,7 +24,7 @@ describe('PriorityControl', () => {
     fireEvent.click(save);
     await waitFor(() => expect(set).toHaveBeenCalledWith(42, 2, 'suspected PE on bedside echo'));
     await waitFor(() => expect(refresh).toHaveBeenCalled());
-    expect(toasts.at(-1)?.title).toBe('P-7731 priority P3 → P2');
+    expect(toasts.at(-1)?.title).toBe('P-7731 priority Routine → Urgent');
     expect(toasts.at(-1)?.message).toMatch(/next approved re-plan/);
   });
 
@@ -40,6 +48,6 @@ describe('PriorityControl', () => {
   it('is read-only for roles that cannot set priority', () => {
     renderWithBackend(<PriorityControl examId={42} pseudoId="P-7731" priority={2} />, { perms: [] });
     expect(screen.queryByRole('button')).toBeNull();
-    expect(screen.getByText('P2')).toBeTruthy();
+    expect(screen.getByText('Urgent')).toBeTruthy();
   });
 });

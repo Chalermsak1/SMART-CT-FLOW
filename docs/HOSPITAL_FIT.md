@@ -50,9 +50,10 @@ Each emergency carries the work that must be done before it can go to CT, as ED 
 | IV line | contrast study, no line in place | same |
 | Transport to CT | always; starts only after the routing is approved | automatic |
 
-Which pathways wait for kidney function is a **demonstration protocol setting**, not a clinical rule: here
-pulmonary embolism and acute abdomen wait for eGFR; stroke and major trauma do not (they are scanned without
-waiting, as many stroke pathways do). A department sets its own protocol.
+Which pathways wait for kidney function is the **department's rule**, set by a radiologist on the department
+rules page ([§9](#9-department-rules-the-readiness-card-and-the-referral-message)). Until the department saves
+its own, the defaults are examples and the page says so: pulmonary embolism, acute abdomen and referrals wait
+for eGFR; stroke and major trauma do not (they are scanned without waiting, as many stroke pathways do).
 
 - Readiness work runs while the routing awaits approval; only the transport waits for it.
 - Pending readiness minutes are part of when the patient can be in the room: the routing analysis, the
@@ -257,3 +258,52 @@ python scripts/prealert_effect.py --seeds 20 --eta 15     # 3 simulated days per
 SMARTCT_OPTIMIZER_DETERMINISTIC=true python scripts/prealert_effect.py --seeds 30 --eta 15 --hold p50
 SMARTCT_OPTIMIZER_DETERMINISTIC=true python scripts/prealert_effect.py --seeds 30 --eta 15 --hold p90
 ```
+
+## 9. Department rules, the readiness card and the referral message
+
+**Department rules** (Live view → *Department rules*, radiologist or admin; `GET / PUT /api/v1/department/settings`).
+For each pathway (stroke, trauma, pulmonary embolism, acute abdomen, urgent and semi-urgent referrals):
+
+| Rule | Choices | Default |
+|---|---|---|
+| Contrast scan waits for kidney result | waits / does not wait | stroke and trauma do not wait; the rest wait |
+| Items count once | reported / checked against the original | reported |
+
+Also on the page: the IV the department asks referring hospitals for (added to the referral message) and the
+idle time after which shared computers sign themselves out (5–120 minutes, default 15). A change applies to
+patients registered after it is saved, is versioned and audited with the values before and after. The page says
+*Example defaults — your department must confirm these* until it is first saved.
+
+**The readiness card** (*Open case* on any referral or emergency; `GET /api/v1/cases/{transfer|emergency}/{id}`).
+Six items: previous contrast reaction, kidney disease / dialysis / acute kidney injury, eGFR (with its date), IV
+line, weight, imaging done elsewhere. Each is *Not known*, *Reported · not checked* (with the channel, who entered
+it, when it happened and when it was entered), *Checked against original*, or *Differs from original* (both
+values kept; the original's is used; radiologists alerted).
+
+| Who | Can |
+|---|---|
+| Coordinator, ER staff, nurse, radiographer, radiologist | record what was reported, with its source (`readiness:record`) |
+| Nurse, radiographer, radiologist | check a reported item against the original after arrival (`readiness:check`) |
+| Radiologist | acknowledge a "yes" or a difference; decide whether imaging done elsewhere is used or repeated (`clinical:decide`) |
+| Referring hospital accounts | nothing: the case is the CT department's working record; they see their referral's status |
+
+A "yes" to a contrast reaction or kidney disease keeps the contrast screen open until a radiologist
+acknowledges it. The card completes the matching ED or preparation task (screen, eGFR, IV) once its items reach
+the rule's level, and never changes a task a person completed or waived. The card never judges a value. Below the
+card, *What happened* lists each step with when it happened and when it was entered, on the department's clock;
+*Full change history* lists the audit rows with the server's own time.
+
+**The referral message and the reply** (referral actions *Send what we need* and *Paste reply*, receiving
+hospital staff). The message is Thai text built from the department's rules, naming the patient only by the
+referral code, ending with an eight-line reply form. A person copies it into the channel the hospitals already
+use (a LINE group, phone, fax) and marks it sent; nothing is sent by the system. The pasted reply is read by
+fixed rules; the code on its first line must match the case or nothing is saved; each item that was read is
+shown with a tick box, and only ticked items are saved, as *reported by LINE*. API:
+`GET /api/v1/transfers/{id}/message`, `POST …/message/sent`, `POST …/reply/preview` (saves nothing),
+`POST …/reply`.
+
+**Referral measures** (Live view → *Referral measures*, `analytics:run`; `GET /api/v1/analytics/referral-measures`):
+acceptance to arrival, notice before arrival, door/arrival to CT, items not known when the patient arrived,
+reported items that differed from the original, imaging done elsewhere used or repeated, and proposals not
+followed. Counts and minutes only; values are held back below five cases.
+

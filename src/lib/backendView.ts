@@ -48,7 +48,14 @@ const TYPE = (e: OpEvent): SimEvent['type'] => {
 export function toSimEvents(events: OpEvent[]): SimEvent[] {
   return [...events]
     .sort((a, b) => a.minute - b.minute || a.id - b.id)
-    .map((e) => ({ time: e.minute, type: TYPE(e), severity: SEVERITY(e), message: e.message, machine: (e.machine_id ?? undefined) as SimEvent['machine'] }));
+    .map((e) => ({
+      time: e.minute,
+      recordedTime: e.recorded_minute !== undefined && Math.abs(e.recorded_minute - e.minute) >= 1 ? e.recorded_minute : undefined,
+      type: TYPE(e),
+      severity: SEVERITY(e),
+      message: e.message,
+      machine: (e.machine_id ?? undefined) as SimEvent['machine'],
+    }));
 }
 
 /**
@@ -69,8 +76,23 @@ export function useSimMinute(snapshot: Snapshot | null, receivedAt: number): num
   return snapshot.clock.minute + (elapsed * snapshot.clock.speed) / 60;
 }
 
-const PATIENT_AUDIENCES = new Set(['opd', 'ipd']);
+export const PATIENT_AUDIENCES = new Set(['opd', 'ipd']);
+/** Transfer arrival shifts smaller than this (minutes) stay in the notification bell without popping up a toast. */
+export const ETA_TOAST_MIN_SHIFT = 10;
+
+export function notificationSubjectKey(n: { kind?: string; transfer_id?: number | null; exam_id?: number | null; title?: string; body?: string; payload?: Record<string, unknown> }): string {
+  const subj = typeof n.payload?.subject_key === 'string' ? n.payload.subject_key : null;
+  if (subj) return `${n.kind ?? ''}:${subj}`;
+  return `${n.kind ?? ''}:${n.transfer_id ?? n.exam_id ?? ''}:${n.title ?? ''}`;
+}
 
 /** Pop-up toasts are for staff action: staff-facing warnings and anything critical. Patient-facing messages
- * (OPD/IPD appointment updates) stay in the notification list so they do not bury operational alerts. */
-export const shouldToast = (n: { severity: string; audience: string }) => n.severity === 'critical' || (n.severity === 'warning' && !PATIENT_AUDIENCES.has(n.audience));
+ * (OPD/IPD appointment updates) and small transfer ETA changes stay in the notification list so they do not
+ * bury operational alerts. */
+export function shouldToast(n: { severity: string; audience: string; kind?: string; payload?: Record<string, unknown> }): boolean {
+  if (n.kind === 'transfer.eta_changed') {
+    const shift = typeof n.payload?.shift_min === 'number' ? Math.abs(n.payload.shift_min) : null;
+    if (shift !== null && shift < ETA_TOAST_MIN_SHIFT) return false;
+  }
+  return n.severity === 'critical' || (n.severity === 'warning' && !PATIENT_AUDIENCES.has(n.audience));
+}

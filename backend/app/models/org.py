@@ -40,5 +40,7 @@ class User(Base, TimestampMixin):
     password_hash: Mapped[str] = mapped_column(String(100), nullable=False)
     hospital_id: Mapped[int | None] = mapped_column(ForeignKey("hospitals.id"))
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # Raised on sign-out: every token issued before (any browser, any script) stops working at once.
+    token_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
 
     hospital: Mapped[Hospital | None] = relationship()

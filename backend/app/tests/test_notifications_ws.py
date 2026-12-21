@@ -98,3 +98,33 @@ def test_websocket_snapshot_and_live_events(day, client, tokens, api):
                 break
         else:
             pytest.fail("no notification delivered over WebSocket")
+
+
+def test_cross_audience_duplicates_are_merged_and_reset_starts_clean(day, api, db):
+    from sqlalchemy import select
+    from app.models import TransferCase
+
+    tr = db.scalars(select(TransferCase)).first()
+    tr_id = tr.id if tr is not None else None
+    now = sim_now(db)
+    n1, _ = notify(db, kind="transfer.eta_changed", audience="transfer", severity="warning",
+                   title="TR-099 arrival delayed by 12 min", body="Expected arrival 14:20.",
+                   dedup_key="eta:dup-test:transfer", sim_at=now.utc, transfer_id=tr_id, payload={"shift_min": 12.0})
+    n2, _ = notify(db, kind="transfer.eta_changed", audience="staff", severity="warning",
+                   title="TR-099 arrival delayed by 12 min", body="Expected arrival 14:20.",
+                   dedup_key="eta:dup-test:staff", sim_at=now.utc, transfer_id=tr_id, payload={"shift_min": 12.0})
+    db.commit()
+    res = api("radtech", "GET", "notifications?kind=transfer.eta_changed&limit=50").json()
+    matches = [item for item in res["items"] if item["title"] == "TR-099 arrival delayed by 12 min"]
+    assert len(matches) == 1 and matches[0]["occurrences"] == 2
+    api("radtech", "POST", f"notifications/{matches[0]['id']}/read")
+    after = api("radtech", "GET", "notifications?kind=transfer.eta_changed&unread=true&limit=50").json()
+    assert not any(item["title"] == "TR-099 arrival delayed by 12 min" for item in after["items"])
+    assert n1.id != n2.id  # two underlying audience rows, collapsed for multi-audience users
+
+    # Freshly seeded delayed_transfer scenario does not start with 50+ unread notifications.
+    from app.tests.conftest import seed
+
+    seed("delayed_transfer")
+    fresh = api("radtech", "GET", "notifications?limit=50").json()
+    assert fresh["staff_unread"] < 15 and fresh["unread"] < 15

@@ -200,7 +200,7 @@ def run_day_replay(*, user: User | None, read_db: Session, write_db: Session, pr
         if e.id not in truths or e.status in ("cancelled", "requested"):
             continue
         p = e.patient
-        sp = SynthPatient(p.pseudo_id, p.category, p.mobility, p.isolation, p.age_band, p.sex, p.weight_kg, p.egfr,
+        sp = SynthPatient(p.pseudo_id, p.category, p.mobility, p.isolation, p.age_band, p.sex, C.planning_weight(p.weight_kg), p.egfr,
                           p.egfr_recent, p.contrast_allergy, p.iv_in_situ, p.prior_room_min, p.clinical_note or "")
         se = SynthExam(e.id, sp, e.protocol_code, e.contrast, e.priority, _truth(truths[e.id]))
         if e.is_emergency and e.id in cases:

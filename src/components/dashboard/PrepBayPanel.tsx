@@ -74,18 +74,24 @@ export function PrepBayPanel({
               </div>
               <Badge tone={PHASE_TONE[it.phase]}>{it.phase}</Badge>
             </div>
-            <div className="mt-2 grid grid-cols-3 gap-2 text-[11.5px]">
-              <span className="flex min-w-0 items-center gap-1" title="IV status">
+            <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11.5px] sm:grid sm:grid-cols-3 sm:gap-2">
+              <span className="flex min-w-0 items-center gap-1" title="IV line">
                 <Droplet className="h-3.5 w-3.5 shrink-0 text-subtle" aria-hidden />
-                <span className={cn('truncate', it.ivStatus.tone === 'done' ? 'text-success' : it.ivStatus.tone === 'progress' ? 'text-primary' : it.ivStatus.tone === 'pending' ? 'text-amber-700' : 'text-muted')}>{it.ivStatus.label}</span>
+                <span className={cn('truncate', it.ivStatus.tone === 'done' ? 'text-success' : it.ivStatus.tone === 'progress' ? 'text-primary' : it.ivStatus.tone === 'pending' ? 'text-amber-700' : 'text-muted')}>
+                  IV: {it.ivStatus.label.toLowerCase()}
+                </span>
               </span>
-              <span className="flex min-w-0 items-center gap-1" title="eGFR status">
+              <span className="flex min-w-0 items-center gap-1" title="Kidney function (eGFR)">
                 <FlaskConical className="h-3.5 w-3.5 shrink-0 text-subtle" aria-hidden />
-                <span className={cn('num truncate', it.egfrStatus.tone === 'done' ? 'text-success' : it.egfrStatus.tone === 'progress' ? 'text-primary' : it.egfrStatus.tone === 'warn' ? 'text-amber-700' : 'text-muted')}>{it.egfrStatus.label}</span>
+                <span className={cn('num truncate', it.egfrStatus.tone === 'done' ? 'text-success' : it.egfrStatus.tone === 'progress' ? 'text-primary' : it.egfrStatus.tone === 'warn' ? 'text-amber-700' : 'text-muted')}>
+                  eGFR: {it.egfrStatus.label.toLowerCase()}
+                </span>
               </span>
-              <span className="flex min-w-0 items-center gap-1" title="Metal removal">
+              <span className="flex min-w-0 items-center gap-1" title="Gown & metal removal">
                 <Magnet className="h-3.5 w-3.5 shrink-0 text-subtle" aria-hidden />
-                <span className={cn('truncate', it.metalStatus.tone === 'done' ? 'text-success' : it.metalStatus.tone === 'progress' ? 'text-primary' : 'text-muted')}>{it.metalStatus.label}</span>
+                <span className={cn('truncate', it.metalStatus.tone === 'done' ? 'text-success' : it.metalStatus.tone === 'progress' ? 'text-primary' : 'text-muted')}>
+                  Metal check: {it.metalStatus.label.toLowerCase()}
+                </span>
               </span>
             </div>
             <div className="mt-2 flex items-center gap-2.5">

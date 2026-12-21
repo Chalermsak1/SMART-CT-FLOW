@@ -12,13 +12,19 @@ const PW = process.env.DEMO_PW ?? 'SmartCT-demo-2026';
 const { browser, page, errors } = await startBrowser();
 const live = page.locator('#panel-live');
 
+// Signing a user out (in the browser) revokes every session of that user on the server, API tokens included, so a
+// token taken before a browser sign-out of the same user is refused afterwards: sign in again once and retry.
+const tokenUser = new Map();
 async function apiLogin(user) {
   const r = await fetch(new URL('api/v1/auth/login', BASE), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: user, password: PW }) });
   if (!r.ok) throw new Error(`API login failed for ${user}: ${r.status}`);
-  return (await r.json()).access_token;
+  const token = (await r.json()).access_token;
+  tokenUser.set(token, user);
+  return token;
 }
-async function apiCall(token, method, path, body) {
+async function apiCall(token, method, path, body, retried = false) {
   const r = await fetch(new URL(`api/v1/${path}`, BASE), { method, headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: body ? JSON.stringify(body) : undefined });
+  if (r.status === 401 && !retried && tokenUser.has(token)) return apiCall(await apiLogin(tokenUser.get(token)), method, path, body, true);
   return { status: r.status, body: await r.json().catch(() => null) };
 }
 
@@ -30,7 +36,9 @@ async function login(user) {
   await dlg.getByLabel('Username').fill(user);
   await dlg.getByLabel('Password').fill(PW);
   await dlg.getByRole('button', { name: 'Sign in' }).click();
-  await live.getByText('Queue · approved schedule').first().waitFor({ timeout: 20000 });
+  await dlg.waitFor({ state: 'hidden', timeout: 20000 });
+  await page.getByRole('button', { name: 'Sign out' }).waitFor({ timeout: 20000 });
+  await live.getByRole('heading', { level: 1 }).waitFor({ timeout: 20000 });
 }
 async function logout() {
   await page.getByRole('button', { name: 'Sign out' }).click();
@@ -75,11 +83,11 @@ await step(page, 'er-staff-proposes', async () => {
   await page.getByText('Live', { exact: true }).waitFor({ timeout: 10000 });
   ok(true, 'WebSocket authenticated → Live indicator');
   ok(/approved schedule v\d+/.test(await text(live)), 'live view shows the server schedule version');
-  await live.getByRole('button', { name: 'Inject Emergency' }).click();
+  await live.getByRole('button', { name: 'Register emergency' }).click();
   const em = page.getByRole('dialog').filter({ hasText: 'Register Emergency' });
   await em.getByText('AI recommended').waitFor({ timeout: 30000 });
   const emt = await text(em);
-  ok(/Door-to-CT estimate/.test(emt) && /Affected queued patients/.test(emt) && /Why CT-\d\?/.test(emt), 'what-if shows door-to-CT, affected patients and rationale');
+  ok(/Door-to-CT estimate/.test(emt) && /Affected queued patients/.test(emt) && /Why CT-\d\?/.test(emt), 'routing preview shows door-to-CT, affected patients and rationale');
   await em.getByRole('button', { name: 'Propose Re-Route' }).click();
   const prop = page.getByRole('dialog').filter({ hasText: 'authorize routing' });
   await prop.waitFor({ timeout: 30000 });
@@ -94,6 +102,7 @@ await step(page, 'radiologist-approves-and-sets-priority', async () => {
   await login('radiologist');
   const v0 = await activeVersion();
   const row = approvals().locator('li').filter({ hasText: new RegExp(`v${proposal.v}\\s*${proposal.code}`) }).first();
+  ok(await row.getByRole('button', { name: 'Approve' }).isDisabled(), 'Approve is disabled until Review is opened');
   await row.getByRole('button', { name: 'Review' }).click();
   await row.getByText(/later \(avg/).waitFor({ timeout: 8000 });
   await row.getByRole('button', { name: 'Approve' }).click();
@@ -107,23 +116,24 @@ await step(page, 'radiologist-approves-and-sets-priority', async () => {
     info('approval refused as stale (a patient started after the preview) → re-preview and approve again');
     await row.getByRole('button', { name: 'Re-preview on current queue' }).click();
     const fresh = approvals().locator('li').filter({ hasText: proposal.code }).first();
-    await fresh.getByRole('button', { name: 'Approve' }).waitFor({ timeout: 30000 });
+    await fresh.getByRole('button', { name: 'Review' }).waitFor({ timeout: 30000 });
+    await fresh.getByRole('button', { name: 'Review' }).click();
     await fresh.getByRole('button', { name: 'Approve' }).click();
     await toast(/Schedule v\d+ approved/).waitFor({ timeout: 15000 });
   }
   await page.waitForTimeout(1500);
   ok((await activeVersion()) > v0, `radiologist approval committed a new version (v${v0} → v${await activeVersion()})`);
-  // clinical priority on the first routine patient waiting for CT-1
-  const btn = live.getByRole('button', { name: /Set priority for .* \(now P[23]/ }).first();
+  // clinical priority on the first routine/urgent patient waiting for CT-1
+  const btn = live.getByRole('button', { name: /^(Urgent|Routine) — Set priority for / }).first();
   const label = await btn.getAttribute('aria-label');
-  const was = Number(label.match(/now P(\d)/)[1]);
+  const wasRoutine = /^Routine/.test(label);
   await btn.click();
   const form = btn.locator('xpath=following-sibling::form[1]');
-  await form.getByLabel('Priority').selectOption(String(was === 3 ? 2 : 3));
+  await form.getByLabel('Priority').selectOption(wasRoutine ? '2' : '3');
   await form.getByLabel(/Reason/).fill('E2E: synthetic clinical re-triage');
   await form.getByRole('button', { name: 'Save priority' }).click();
-  await toast(/priority P\d → P\d/).waitFor({ timeout: 10000 });
-  ok(true, `radiologist changed clinical priority (${label.match(/for (\S+)/)[1]} P${was} → P${was === 3 ? 2 : 3})`);
+  await toast(/priority (Routine|Urgent|Critical) → (Routine|Urgent|Critical)/).waitFor({ timeout: 10000 });
+  ok(true, `radiologist changed clinical priority (${label.match(/for (\S+)/)[1]} ${wasRoutine ? 'Routine → Urgent' : 'Urgent → Routine'})`);
   await logout();
 });
 
@@ -133,7 +143,7 @@ await step(page, 'radtech-emergency-commit', async () => {
   await page.waitForTimeout(2500);
   ok(clk0 !== (await text(page.locator('header span.num').first())), 'server clock advancing in the header');
   await withClockPaused(async () => {
-    await live.getByRole('button', { name: 'Inject Emergency' }).click();
+    await live.getByRole('button', { name: 'Register emergency' }).click();
     const em = page.getByRole('dialog').filter({ hasText: 'Register Emergency' });
     await em.getByRole('radio', { name: /Trauma/ }).click();
     await em.getByText('AI recommended').waitFor({ timeout: 30000 });
@@ -148,7 +158,7 @@ await step(page, 'radtech-emergency-commit', async () => {
 
 await step(page, 'prealert-hold-readiness-standdown', async () => {
   await withClockPaused(async () => {
-    await live.getByRole('button', { name: 'Inject Emergency' }).click();
+    await live.getByRole('button', { name: 'Register emergency' }).click();
     const em = page.getByRole('dialog').filter({ hasText: 'Register Emergency' });
     await em.getByRole('radio', { name: /Code Stroke/ }).click();
     await em.getByRole('radio', { name: /Pre-alert \(on the way\)/ }).click();
@@ -189,6 +199,8 @@ await step(page, 'machine-downtime', async () => {
   const row = approvals().locator('li').filter({ hasText: 'downtime' }).first();
   await row.waitFor({ timeout: 15000 });
   const v0 = await activeVersion();
+  await row.getByRole('button', { name: 'Review' }).click();
+  await row.getByText(/later \(avg/).waitFor({ timeout: 8000 });
   await row.getByRole('button', { name: 'Approve' }).click();
   await toast(/Schedule v\d+ approved/).waitFor({ timeout: 15000 });
   await page.waitForTimeout(1500);
@@ -350,6 +362,7 @@ await step(page, 'add-and-remove-a-room', async () => {
 
 await step(page, 'transfer-workflow', async () => {
   await login('coordinator.a');
+  ok((await live.getByText('Queue · approved schedule').count()) === 0, 'coordinator A does not see Hospital B CT queue (PDPA)');
   const panel = section(page, live, 'Inter-Hospital Transfers');
   await panel.getByRole('button', { name: 'New referral' }).click();
   const dlg = page.getByRole('dialog').filter({ hasText: 'New inter-hospital referral' });
@@ -367,12 +380,98 @@ await step(page, 'transfer-workflow', async () => {
   await chip.click();
   const p = section(page, live, 'Inter-Hospital Transfers');
   await p.getByRole('button', { name: 'Accept transfer' }).click();
+  await p.getByLabel(/Deciding physician/).fill('Dr. Somchai (Neurology)');
+  await p.getByRole('button', { name: 'Confirm acceptance' }).click();
   await toast(new RegExp(`${code} accepted`)).waitFor({ timeout: 30000 });
+  await p.getByText(/Accepted by Dr\. Somchai/).waitFor({ timeout: 10000 });
+  await p.getByRole('button', { name: 'Update ETA' }).click();
+  await p.getByLabel('Arriving in (min)').fill('35');
+  await p.getByRole('button', { name: 'Save ETA' }).click();
+  await toast(new RegExp(`${code} ETA updated`)).waitFor({ timeout: 15000 });
   await p.getByRole('button', { name: 'Patient ready' }).click();
   await toast(new RegExp(`${code}: patient ready`)).waitFor({ timeout: 15000 });
   await p.getByRole('button', { name: 'Ambulance departed' }).click();
   await toast(new RegExp(`${code}: ambulance departed`)).waitFor({ timeout: 15000 });
-  ok(true, `coordinator B accepted ${code}, marked patient ready and departed`);
+  await p.getByRole('button', { name: 'Mark arrived' }).click();
+  await toast(new RegExp(`${code}: arrived at receiving hospital`)).waitFor({ timeout: 15000 });
+  ok(true, `coordinator B accepted ${code} with named physician, updated ETA, marked ready, departed and manually arrived`);
+});
+
+// Referral handshake (Stage 1): message out, pasted reply in (only ticked items saved, as reported by LINE), arrival,
+// the nurse checks against the original (one item differs), the radiologist acknowledges, and the measures count it.
+// The clock is paused so the arrived patient is not scanned (and leaves the list) mid-step.
+await step(page, 'referral-message-reply-check', async () => {
+  await withClockPaused(async () => {
+    const a = await apiLogin('coordinator.a');
+    const b = await apiLogin('coordinator.b');
+    const made = await apiCall(a, 'POST', 'transfers', { referring_code: 'HOSP-A', protocol: 'cta', contrast: true, urgency: 'urgent' });
+    ok(made.status === 201, `referral created by API (${made.status})`);
+    const { id, code } = made.body;
+    const acc = await apiCall(b, 'POST', `transfers/${id}/accept`, { accepting_physician: 'Dr. E2E (synthetic)' });
+    ok(acc.status === 200, `referral ${code} accepted by API (${acc.status})`);
+
+    await login('coordinator.b');
+    const p = section(page, live, 'Inter-Hospital Transfers');
+    await p.getByRole('tab', { name: new RegExp(code) }).click();
+    await p.getByRole('button', { name: 'Send what we need' }).click();
+    const send = page.getByRole('dialog').filter({ hasText: 'Message to the referring hospital' });
+    const box = send.getByLabel('Message');
+    await page.waitForFunction((el) => el.value.length > 0, await box.elementHandle(), { timeout: 15000 });
+    const msg = await box.inputValue();
+    ok(msg.includes(code) && msg.includes('eGFR') && !/SYN-/.test(msg), 'message names the referral code (no patient identity) and asks for eGFR');
+    await send.getByLabel('Sent by').selectOption('line');
+    await send.getByRole('button', { name: 'Mark as sent' }).click();
+    await toast(new RegExp(`Message for ${code} recorded as sent`)).waitFor({ timeout: 15000 });
+
+    await p.getByRole('button', { name: 'Paste reply' }).click();
+    const paste = page.getByRole('dialog').filter({ hasText: 'Paste the reply from the referring hospital' });
+    const reply = [code, 'ออกจาก รพ. เวลา: __:__', 'เคยแพ้/มีปฏิกิริยาต่อสารทึบรังสี: ไม่มี', 'โรคไต / ฟอกไต / ไตวายเฉียบพลัน: ไม่ทราบ',
+      'eGFR: 58  วันที่ตรวจ: 15 ธ.ค.', 'IV: เบอร์ 20 ตำแหน่ง แขนซ้าย', 'น้ำหนัก: 72 กก.', 'CT ที่ทำแล้ว: ไม่มี'].join('\n');
+    await paste.getByLabel('Reply text').fill(reply);
+    await paste.getByRole('button', { name: 'Read reply' }).click();
+    const useIv = paste.getByRole('checkbox', { name: 'Use IV line' });
+    await useIv.waitFor({ timeout: 15000 });
+    ok(await paste.getByRole('checkbox', { name: 'Use Left the referring hospital' }).isDisabled(), 'an unread departure time cannot be ticked');
+    await useIv.uncheck();
+    await paste.getByRole('button', { name: 'Confirm and save' }).click();
+    await toast(new RegExp(`Reply for ${code} saved \\(5 items\\)`)).waitFor({ timeout: 15000 });
+    ok(true, `coordinator B sent the message by LINE and saved 5 of 6 read items for ${code}`);
+
+    const arr = await apiCall(b, 'POST', `transfers/${id}/arrived`, {});
+    ok(arr.status === 200, `referral ${code} arrived (${arr.status})`);
+    await logout();
+
+    await login('nurse');
+    await section(page, live, 'Inter-Hospital Transfers').getByRole('tab', { name: new RegExp(code) }).click();
+    await live.getByRole('button', { name: `Open case ${code}` }).click();
+    const card = page.getByRole('dialog').filter({ hasText: `Patient ${code}` });
+    await card.getByRole('button', { name: 'Matches original — Previous contrast reaction' }).click();
+    await card.getByRole('button', { name: 'Differs — Weight' }).click();
+    await card.getByLabel('Weight (kg)').fill('80');
+    await card.getByRole('button', { name: 'Save' }).click();
+    await card.getByText('Differs from original').waitFor({ timeout: 15000 });
+    await card.getByText('Checked against original').first().waitFor({ timeout: 15000 });
+    const ivRow = card.getByRole('group', { name: 'IV line' });
+    ok(/Not known/.test(await ivRow.innerText()), 'the unticked IV line stays Not known');
+    ok((await card.getByRole('button', { name: /^Acknowledge — / }).count()) === 0, 'the nurse cannot acknowledge');
+    await card.getByRole('button', { name: 'Close dialog' }).click();
+    await logout();
+
+    await login('radiologist');
+    await section(page, live, 'Inter-Hospital Transfers').getByRole('tab', { name: new RegExp(code) }).click();
+    await live.getByRole('button', { name: `Open case ${code}` }).click();
+    const rcard = page.getByRole('dialog').filter({ hasText: `Patient ${code}` });
+    await rcard.getByRole('button', { name: 'Acknowledge — Weight' }).click();
+    await rcard.getByText(/acknowledged by/).first().waitFor({ timeout: 15000 });
+    ok(true, `nurse checked ${code} against the original (weight differed); radiologist acknowledged`);
+    await rcard.getByRole('button', { name: 'Close dialog' }).click();
+
+    await live.getByText('Referral measures', { exact: true }).click();
+    const differed = live.getByText(/Reported, then differed from the original: \d+/);
+    await differed.waitFor({ timeout: 15000 });
+    const n = Number((await differed.innerText()).match(/: (\d+)/)[1]);
+    ok(n >= 1, `referral measures count the difference (${n})`);
+  });
 });
 
 if (process.env.E2E_STOP_CMD && process.env.E2E_START_CMD) {

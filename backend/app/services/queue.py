@@ -6,7 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core import catalog as C
-from app.core.timeutil import clock, to_local_iso
+from app.core.timeutil import clock, ensure_utc, to_local_iso
 from app.integrations.dicom import server as dicom_server
 from app.models import (
     CTMachine, EmergencyCase, ExaminationOrder, Hospital, Notification, OperationalEvent, PerformedProcedureStep,
@@ -67,15 +67,107 @@ def _exam_brief(e: ExaminationOrder, now: SimNow) -> dict:
     }
 
 
-def snapshot(db: Session, now: SimNow, *, events_limit: int = 40, project: bool = True, clinical: bool = True) -> dict:
+def _empty_kpis() -> dict:
+    return {
+        "total_scheduled": 0, "completed": 0, "remaining": 0, "in_progress": 0,
+        "emergencies_total": 0, "emergencies_completed": 0, "emergencies_pending_approval": 0,
+        "avg_wait_min": 0.0, "p90_wait_min": 0.0, "avg_door_to_ct_min": None,
+        "utilization": {}, "throughput_per_hour": 0.0, "bottleneck": None, "est_finish": None,
+    }
+
+
+def scope_snapshot_for_referring(data: dict, referring_hospital_id: int) -> dict:
+    """Filter an in-memory department snapshot down to one referring hospital's own referrals (PDPA minimum-necessary)."""
+    own_transfers = [tr for tr in data.get("transfers", []) if (tr.get("referring") or {}).get("id") == referring_hospital_id]
+    own_tr_ids = {tr["id"] for tr in own_transfers}
+    own_exam_ids = {tr["exam_id"] for tr in own_transfers if tr.get("exam_id") is not None}
+    own_events = [
+        ev for ev in data.get("events", [])
+        if ev.get("category") == "transfer" and (
+            (ev.get("payload") or {}).get("transfer_id") in own_tr_ids or ev.get("exam_id") in own_exam_ids
+        )
+    ]
+    return {
+        "scope": "referring",
+        "clock": data["clock"],
+        "schedule": {"active_version": data["schedule"]["active_version"], "active_plan_id": None, "pending": []},
+        "machines": [],
+        "queue": {},
+        "prep": {"bays": [], "upcoming": []},
+        "transfers": own_transfers,
+        "emergencies": [],
+        "kpis": _empty_kpis(),
+        "events": own_events,
+        "notifications": {"unread_by_audience": {}},
+        "dicom": None,
+    }
+
+
+def snapshot(db: Session, now: SimNow, *, events_limit: int = 40, project: bool = True, clinical: bool = True,
+             referring_hospital_id: int | None = None) -> dict:
     st = db.get(SimState, 1)
+    m = now.minutes
+    t = now.minute
+    clock_info = {
+        "service_day": now.day.isoformat(), "minute": round(t, 3), "label": clock(t),
+        "iso": to_local_iso(now.utc), "running": bool(st.running) if st else False,
+        "speed": st.speed if st else 0, "scenario": st.scenario if st else None,
+        "seed": st.seed if st else None, "lane_assist": st.lane_assist if st else True,
+        "timezone": "Asia/Bangkok",
+    }
+    head = get_head(db, now.day)
+    if referring_hospital_id is not None:
+        hospitals = {h.id: h for h in db.scalars(select(Hospital)).all()}
+        tr_rows = db.scalars(
+            select(TransferCase)
+            .where(TransferCase.referring_hospital_id == referring_hospital_id)
+            .order_by(TransferCase.requested_at)
+        ).all()
+        transfers = [transfer_dict(tr, now, hospitals) for tr in tr_rows if tr.requested_at and m(tr.requested_at) >= 0]
+        if not clinical:
+            for tr in transfers:
+                tr["clinical_summary"] = None
+        own_tr_ids = {tr["id"] for tr in transfers}
+        own_exam_ids = {tr["exam_id"] for tr in transfers if tr.get("exam_id") is not None}
+        raw_events = db.scalars(
+            select(OperationalEvent)
+            .where(OperationalEvent.service_day == now.day, OperationalEvent.category == "transfer")
+            .order_by(OperationalEvent.sim_at.desc(), OperationalEvent.id.desc())
+            .limit(max(events_limit * 3, 60))
+        ).all()
+        own_events = [
+            event_dict(ev) for ev in raw_events
+            if (ev.payload or {}).get("transfer_id") in own_tr_ids or ev.exam_id in own_exam_ids
+        ][:events_limit]
+        own_unread = 0
+        if own_tr_ids:
+            own_unread = db.scalar(
+                select(func.count()).select_from(Notification).where(
+                    Notification.audience == "transfer",
+                    Notification.transfer_id.in_(own_tr_ids),
+                    Notification.read_at.is_(None),
+                )
+            ) or 0
+        return {
+            "scope": "referring",
+            "clock": clock_info,
+            "schedule": {"active_version": head.active_version, "active_plan_id": None, "pending": []},
+            "machines": [],
+            "queue": {},
+            "prep": {"bays": [], "upcoming": []},
+            "transfers": transfers,
+            "emergencies": [],
+            "kpis": _empty_kpis(),
+            "events": own_events,
+            "notifications": {"unread_by_audience": {"transfer": own_unread}},
+            "dicom": None,
+        }
+
     state = project_queue(db, now) if project else build_state(db, now)
     exams = load_day(db, now)
     by_id = {e.id: e for e in exams}
     queue = db.scalars(select(QueueEntry).order_by(QueueEntry.machine_id, QueueEntry.position)).all()
     qmap = {q.exam_id: q for q in queue}
-    m = now.minutes
-    t = now.minute
 
     def qentry(q: QueueEntry) -> dict:
         e = by_id[q.exam_id]
@@ -162,7 +254,6 @@ def snapshot(db: Session, now: SimNow, *, events_limit: int = 40, project: bool 
         if e is None:
             continue
         ems.append(emergency_brief(c, e, now, target))
-    head = get_head(db, now.day)
     pending = db.scalars(select(SchedulePlan).where(SchedulePlan.service_day == now.day,
                                                     SchedulePlan.status == "proposed").order_by(SchedulePlan.id)).all()
     events = db.scalars(select(OperationalEvent).where(OperationalEvent.service_day == now.day)
@@ -174,15 +265,16 @@ def snapshot(db: Session, now: SimNow, *, events_limit: int = 40, project: bool 
     k = kpis(db, now, exams)
     k["est_finish"] = round(est_finish, 2)
     return {
-        "clock": {"service_day": now.day.isoformat(), "minute": round(t, 3), "label": clock(t),
-                  "iso": to_local_iso(now.utc), "running": bool(st.running) if st else False,
-                  "speed": st.speed if st else 0, "scenario": st.scenario if st else None,
-                  "seed": st.seed if st else None, "lane_assist": st.lane_assist if st else True,
-                  "timezone": "Asia/Bangkok"},
+        "scope": "department",
+        "clock": clock_info,
         "schedule": {"active_version": head.active_version, "active_plan_id": head.active_plan_id,
                      "pending": [{"id": p.id, "version": p.version, "kind": p.kind, "reason": p.reason,
                                   "emergency_case_id": p.emergency_case_id, "based_on_version": p.based_on_version,
-                                  "affected": p.changes.get("affected_count", 0)} for p in pending]},
+                                  "affected": p.changes.get("affected_count", 0),
+                                  "delayed_count": p.changes.get("delayed_count", 0),
+                                  "avg_delay_min": p.changes.get("avg_delay_min", 0.0),
+                                  "max_delay_min": p.changes.get("max_delay_min", 0.0),
+                                  "moved_count": p.changes.get("moved_count", 0)} for p in pending]},
         "machines": machines,
         "queue": queues,
         "prep": {"bays": bays, "upcoming": upcoming[:12]},
@@ -199,14 +291,43 @@ def transfer_dict(tr: TransferCase, now: SimNow, hospitals: dict[int, Hospital] 
     m = now.minutes
     ref = hospitals.get(tr.referring_hospital_id) if hospitals else None
     rec = hospitals.get(tr.receiving_hospital_id) if hospitals else None
+    timestamps: dict[str, dict] = {}
+    for step, h_dt, r_dt in (
+        ("requested", tr.requested_at, tr.requested_recorded_at),
+        ("accepted", tr.accepted_at, tr.accepted_recorded_at),
+        ("patient_ready", tr.patient_ready_at, tr.patient_ready_recorded_at),
+        ("departed", tr.departed_at, tr.departed_recorded_at),
+        ("arrived", tr.arrived_at, tr.arrived_recorded_at),
+        ("ct_ready", tr.ct_ready_at, tr.ct_ready_recorded_at),
+        ("cancelled", tr.cancelled_at, tr.cancelled_recorded_at),
+    ):
+        if h_dt is None:
+            continue
+        eff_r = r_dt or h_dt
+        lag = round((ensure_utc(eff_r) - ensure_utc(h_dt)).total_seconds() / 60.0, 2)
+        timestamps[step] = {
+            "happened": m(h_dt),
+            "happened_at": to_local_iso(h_dt),
+            "recorded": m(eff_r),
+            "recorded_at": to_local_iso(eff_r),
+            "lag_min": lag,
+        }
     return {
         "id": tr.id, "code": tr.code, "status": tr.status, "urgency": tr.urgency, "exam_id": tr.exam_id,
         "pseudo_id": tr.patient.pseudo_id if tr.patient else None,
         "protocol": tr.exam.protocol_code if tr.exam else None, "contrast": tr.exam.contrast if tr.exam else None,
+        "priority": tr.exam.priority if tr.exam else None,
         "referring": {"id": ref.id, "code": ref.code, "name": ref.name, "x": ref.map_x, "y": ref.map_y} if ref else None,
         "receiving": {"id": rec.id, "code": rec.code, "name": rec.name, "x": rec.map_x, "y": rec.map_y} if rec else None,
-        "requested": m(tr.requested_at), "accepted": m(tr.accepted_at), "planned_departure": m(tr.planned_departure_at),
+        "requested": m(tr.requested_at), "accepted": m(tr.accepted_at),
+        "accepting_physician": tr.accepting_physician, "acceptance_channel": tr.acceptance_channel,
+        "accepted_by_id": tr.accepted_by,
+        "planned_departure": m(tr.planned_departure_at),
+        "patient_ready": m(tr.patient_ready_at),
         "departed": m(tr.departed_at), "arrived": m(tr.arrived_at), "ct_ready": m(tr.ct_ready_at),
+        "cancelled": m(tr.cancelled_at), "cancel_reason": tr.cancel_reason,
+        "manual_eta": m(tr.manual_eta_at), "manual_eta_note": tr.manual_eta_note,
+        "timestamps": timestamps,
         "route": tr.route, "distance_km": tr.distance_km, "progress_km": round(tr.progress_km, 3),
         "remaining_km": round(max(0.0, tr.distance_km - tr.progress_km), 3), "position": tr.position,
         "speed_kmh": tr.speed_kmh, "traffic_delay_min": tr.traffic_delay_min,

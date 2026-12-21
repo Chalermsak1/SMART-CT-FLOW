@@ -35,8 +35,8 @@ export function EmergencyModal({ open, onClose, live, onConfirm }: { open: boole
             <Siren className="h-5 w-5" aria-hidden />
           </span>
           <div>
-            <div className="text-[17px] font-semibold tracking-[-0.01em] text-ink">Inject Emergency — confirm routing</div>
-            <div className="num text-[12.5px] text-muted">Patient at ED door at {clock(live.clock.time)} (simulated) · what-if computed on the live queue</div>
+            <div className="text-[17px] font-semibold tracking-[-0.01em] text-ink">Register emergency — confirm routing</div>
+            <div className="num text-[12.5px] text-muted">Patient at ED door at {clock(live.clock.time)} (simulated) · routing preview on the live queue</div>
           </div>
         </div>
       }

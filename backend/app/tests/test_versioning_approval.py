@@ -130,3 +130,12 @@ def test_booked_patients_moved_ten_minutes_or_more_are_told(day, api, db):
     for i in moved:
         assert ("later" in told[i].title) == (booked[i].shift_min > 0)
     assert not (set(booked) - moved) & set(told)  # small shifts are not announced
+
+
+def test_pending_schedule_proposals_include_delay_summary_in_snapshot(day, api):
+    case = api("er.staff", "POST", "emergencies", json={"emergency_type": "stroke"}).json()
+    snap = api("radiologist", "GET", "queue/snapshot").json()
+    row = next(p for p in snap["schedule"]["pending"] if p["id"] == case["proposed_plan"]["id"])
+    assert "avg_delay_min" in row and "max_delay_min" in row and "delayed_count" in row
+    assert row["avg_delay_min"] == case["proposed_plan"]["changes"]["avg_delay_min"]
+    assert row["max_delay_min"] == case["proposed_plan"]["changes"]["max_delay_min"]

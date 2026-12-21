@@ -12,8 +12,8 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.core.errors import CsrfFailed
-from app.core.permissions import Perm, audiences_for, has_perm
+from app.core.errors import Conflict, CsrfFailed, Forbidden
+from app.core.permissions import Perm, Role, audiences_for, has_perm
 from app.core.security import decode_token
 from app.database.session import SessionLocal, get_db
 from app.models import User
@@ -52,6 +52,9 @@ def get_current_user(request: Request, creds: HTTPAuthorizationCredentials | Non
                             headers={"WWW-Authenticate": "Bearer"}) from None
     if user is None or not user.is_active:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "User inactive or unknown")
+    if payload.get("tv", 0) != (user.token_version or 0):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Signed out; sign in again",
+                            headers={"WWW-Authenticate": "Bearer"})
     if via == "cookie" and request.method not in SAFE_METHODS and \
             not csrf_ok(request.headers.get(CSRF_HEADER), payload.get("csrf")):
         raise CsrfFailed(f"A change made with the session cookie needs this session's {CSRF_HEADER} header")
@@ -82,6 +85,31 @@ def user_audiences(user: User) -> set[str]:
     return audiences_for(user.role)
 
 
+def referring_hospital_id(user: User) -> int | None:
+    """Return the referring hospital id for any user affiliated with a referring hospital (e.g. Hospital A).
+
+    Under the PDPA minimum-necessary principle, referring-hospital accounts only see their own
+    hospital's referrals — never the receiving hospital's CT queue, patients or internal operations.
+    """
+    if user.hospital is not None and user.hospital.role == "referring":
+        return user.hospital.id
+    return None
+
+
+def require_department_staff(user: User) -> None:
+    """Block referring-hospital accounts from endpoints that expose the receiving hospital's internal queue."""
+    if referring_hospital_id(user) is not None:
+        raise Forbidden("Referring-hospital coordinators may only view their own hospital's referrals")
+
+
+def require_receiving_hospital_staff(user: User, receiving_hospital_id: int | None = None) -> None:
+    """Ensure the user belongs to the receiving hospital (never a referring hospital or unaffiliated account)."""
+    if user.hospital is None or user.hospital.role != "receiving":
+        raise Forbidden("Only receiving-hospital staff may perform this action")
+    if receiving_hospital_id is not None and user.hospital.id != receiving_hospital_id:
+        raise Forbidden("Only staff of the destination receiving hospital may perform this action")
+
+
 class PageParams:
     def __init__(self, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0)):
         self.limit = limit
@@ -94,6 +122,14 @@ def page(items: list, total: int, params: PageParams) -> dict:
 
 IdempotencyKey = Header(default=None, alias="Idempotency-Key", max_length=80,
                         description="Optional key making the request safe to retry")
+
+
+def not_in_clinical_build() -> None:
+    """Demo tools (clock and scenario controls, traffic injection): the clinical build refuses them."""
+    from app.core.config import get_settings
+
+    if get_settings().clinical_mode:
+        raise Conflict("not available in the clinical build: demo tools (clock, scenario and traffic controls) are switched off")
 
 
 @contextmanager

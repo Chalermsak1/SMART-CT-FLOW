@@ -182,7 +182,7 @@ def build_state(db: Session, now: SimNow, *, include_exam_ids: set[int] | None =
         durs: dict[str, JobDuration] = {}
         for mid, spec in specs.items():
             ok, _ = C.compatibility(spec, protocol=e.protocol_code, contrast=e.contrast, category=p.category,
-                                    mobility=p.mobility, weight_kg=p.weight_kg)
+                                    mobility=p.mobility, weight_kg=C.planning_weight(p.weight_kg))
             if not ok:
                 continue
             pred = predict_exam(e, p, mid, et)
@@ -195,7 +195,7 @@ def build_state(db: Session, now: SimNow, *, include_exam_ids: set[int] | None =
             ref = q.projected_start_at or q.planned_start_at
             prior_start = now.minutes(ref) if ref else None
         job = Job(exam_id=e.id, label=p.pseudo_id, protocol=e.protocol_code, contrast=e.contrast, priority=e.priority,
-                  category=p.category, mobility=p.mobility, isolation=p.isolation, weight_kg=p.weight_kg,
+                  category=p.category, mobility=p.mobility, isolation=p.isolation, weight_kg=C.planning_weight(p.weight_kg),
                   release=predicted_release(e, now, transfers.get(e.id)), durations=durs,
                   preferred_machine=C.lane_machine(e.preferred_lane),
                   lane_rooms=C.lane_rooms(specs, e.preferred_lane), is_emergency=e.is_emergency,

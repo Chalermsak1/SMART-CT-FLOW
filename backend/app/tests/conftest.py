@@ -108,3 +108,15 @@ def dicom_gateway(engine):
     yield gw
     gw.stop()
     server.gateway = None
+
+
+def new_user(api, role: str = "nurse") -> tuple[str, str]:
+    """A throwaway synthetic account. Signing out revokes every session of that user, so a test that signs out must
+    never use the shared demo users: their session-wide tokens (the `tokens` fixture) would stop working."""
+    import secrets
+
+    name, pw = f"t.{secrets.token_hex(4)}", secrets.token_urlsafe(16)
+    r = api("admin", "POST", "users", json={"username": name, "full_name": "Test user (synthetic)", "role": role,
+                                             "password": pw})
+    assert r.status_code == 201, r.text
+    return name, pw
